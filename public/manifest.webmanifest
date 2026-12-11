@@ -1,0 +1,9 @@
+{
+  "name": "Road to 4s",
+  "short_name": "Road to 4s",
+  "description": "1st-grade interactive homework and learning hub for math, reading, spelling, and daily habits.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F9FC",
+  "theme_color": "#2563EB"
+}

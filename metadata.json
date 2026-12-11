@@ -1,0 +1,6 @@
+{
+  "name": "Road to 4s",
+  "description": "A touch-first 1st-grade interactive homework and learning app for math balance, missing numbers, phonics blends, sentence building, decodable stories, daily habits, and calm resets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
