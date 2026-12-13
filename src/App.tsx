@@ -52,13 +52,11 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F7F9FC] text-slate-900 flex flex-col">
-      {/* Celebratory Particles Layer */}
       <CelebrationParticles burstKey={burstKey} />
 
-      {/* Top Navigation Bar (Clean 3-Zone Contract, Compact & Single-Line) */}
+      {/* Top Navigation Bar */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/90">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 md:gap-8">
-          {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
             onClick={() => handleNavigate('home')}
@@ -67,7 +65,6 @@ export default function App() {
             Road to <span className="text-blue-600">4s</span>
           </button>
 
-          {/* Zone 2: Clean Single-Line Navigation Links (Tablet & Desktop) */}
           <nav
             aria-label="Main navigation"
             className="hidden md:flex items-center gap-6 text-sm lg:text-base font-semibold text-slate-600"
@@ -92,7 +89,6 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Setup Tips + Prominent Always-Accessible 10-Second Calm Reset */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
@@ -118,7 +114,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content Canvas (Generous bottom padding for mobile thumb tab bar) */}
+      {/* Main Content Canvas */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-6 pb-28 md:pb-12">
         {activeTab === 'home' && (
           <HomeHub
@@ -141,6 +137,11 @@ export default function App() {
             parentVoiceTipText={store.state.parentVoiceTipText}
             parentVoiceAudioDataUrl={store.state.parentVoiceAudioDataUrl}
             pauseBeforeTapEnabled={store.state.pauseBeforeTapEnabled}
+            aiFeaturesEnabled={store.state.aiFeaturesEnabled}
+            customMissingProblems={store.state.customMissingProblems}
+            customBalancePuzzles={store.state.customBalancePuzzles}
+            onSaveCustomMissingProblems={store.setCustomMissingProblems}
+            onSaveCustomBalancePuzzles={store.setCustomBalancePuzzles}
             onMissingSolved={store.recordMathMissingSolved}
             onBalanceSolved={store.recordMathBalanceSolved}
             onCelebrate={triggerCelebration}
@@ -151,6 +152,10 @@ export default function App() {
           <ReadingMission
             initialActivity={activityHint}
             spellingWords={store.state.spellingWords}
+            aiFeaturesEnabled={store.state.aiFeaturesEnabled}
+            aiIllustrationsEnabled={store.state.aiIllustrationsEnabled}
+            customStories={store.state.customStories}
+            onAddCustomStory={store.addCustomStory}
             onCompleteTask={store.recordReadingTaskCompleted}
             onCelebrate={triggerCelebration}
           />
@@ -169,9 +174,12 @@ export default function App() {
 
         {activeTab === 'stickers' && (
           <StickerBook
+            spendableStars={store.state.spendableStars}
+            totalStars={store.state.stars}
             unlockedStickers={store.state.unlockedStickers}
             placedStickers={store.state.placedStickers}
             activeSceneId={store.state.activeStickerSceneId}
+            onBuySticker={store.buySticker}
             onChangeScene={store.setActiveStickerScene}
             onAddPlacedSticker={store.addPlacedSticker}
             onUpdatePlacedSticker={store.updatePlacedSticker}
@@ -237,6 +245,7 @@ export default function App() {
         onSaveMathVideoUrl={store.setMathVideoUrl}
         onSaveParentVoiceTip={store.setParentVoiceTip}
         onSaveSessionSettings={store.setSessionSettings}
+        onSaveAiSettings={store.setAiSettings}
         onSetSkillLevel={store.setSkillLevel}
         onAdjustStreakDays={store.adjustStreakDays}
         onResetAllProgress={store.resetAllProgress}

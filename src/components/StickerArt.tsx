@@ -205,6 +205,60 @@ export function StickerArt({ stickerId, size = 68 }: StickerArtProps) {
         </svg>
       );
 
+    case 'music-bird':
+      return (
+        <svg {...commonProps}>
+          <circle cx="40" cy="40" r="35" fill="#FFFFFF" />
+          <circle cx="40" cy="40" r="30" fill="#F0F9FF" stroke="#0284C7" strokeWidth="2.5" />
+          <ellipse cx="42" cy="45" rx="17" ry="13" fill="#38BDF8" stroke="#0369A1" strokeWidth="2.2" />
+          <circle cx="30" cy="34" r="10" fill="#38BDF8" stroke="#0369A1" strokeWidth="2.2" />
+          <polygon points="18,35 23,31 23,38" fill="#F59E0B" />
+          <circle cx="28" cy="32" r="2.2" fill="#0F172A" />
+          <path d="M38 42 Q47 36 53 45 Q45 50 38 42 Z" fill="#0284C7" />
+          <path d="M55 24 L59 22 V31" fill="none" stroke="#F43F5E" strokeWidth="2.5" strokeLinecap="round" />
+          <circle cx="57" cy="32" r="2.5" fill="#F43F5E" />
+        </svg>
+      );
+
+    case 'cozy-tent':
+      return (
+        <svg {...commonProps}>
+          <circle cx="40" cy="40" r="35" fill="#FFFFFF" />
+          <circle cx="40" cy="40" r="30" fill="#FFF7ED" stroke="#EA580C" strokeWidth="2.5" />
+          <polygon points="40,18 16,58 64,58" fill="#FB923C" stroke="#C2410C" strokeWidth="2.4" strokeLinejoin="round" />
+          <polygon points="40,34 30,58 50,58" fill="#FEF3C7" stroke="#C2410C" strokeWidth="2" strokeLinejoin="round" />
+          <circle cx="54" cy="26" r="4" fill="#FACC15" />
+        </svg>
+      );
+
+    case 'happy-unicorn':
+      return (
+        <svg {...commonProps}>
+          <circle cx="40" cy="40" r="35" fill="#FFFFFF" />
+          <circle cx="40" cy="40" r="30" fill="#FAF5FF" stroke="#9333EA" strokeWidth="2.5" />
+          <polygon points="40,11 35,26 45,26" fill="#FACC15" stroke="#CA8A04" strokeWidth="2" strokeLinejoin="round" />
+          <ellipse cx="40" cy="43" rx="17" ry="16" fill="#FFFFFF" stroke="#9333EA" strokeWidth="2.2" />
+          <path d="M24 38 C20 30 26 24 34 26" fill="none" stroke="#F472B6" strokeWidth="5" strokeLinecap="round" />
+          <path d="M46 26 C54 24 60 30 56 38" fill="none" stroke="#38BDF8" strokeWidth="5" strokeLinecap="round" />
+          <circle cx="34" cy="40" r="2.3" fill="#1E1B4B" />
+          <circle cx="46" cy="40" r="2.3" fill="#1E1B4B" />
+          <ellipse cx="40" cy="49" rx="7" ry="4.5" fill="#FBCFE8" />
+        </svg>
+      );
+
+    case 'friendly-dino':
+      return (
+        <svg {...commonProps}>
+          <circle cx="40" cy="40" r="35" fill="#FFFFFF" />
+          <circle cx="40" cy="40" r="30" fill="#F0FDF4" stroke="#16A34A" strokeWidth="2.5" />
+          <path d="M24 58 V42 C24 27 33 20 44 20 C54 20 59 27 57 35 C56 40 50 42 46 42 V58 Z" fill="#4ADE80" stroke="#15803D" strokeWidth="2.3" strokeLinejoin="round" />
+          <polygon points="24,29 19,33 24,36" fill="#FACC15" />
+          <polygon points="24,38 19,42 24,45" fill="#FACC15" />
+          <circle cx="46" cy="29" r="2.5" fill="#0F172A" />
+          <path d="M44 36 Q50 39 54 35" fill="none" stroke="#14532D" strokeWidth="2.2" strokeLinecap="round" />
+        </svg>
+      );
+
     case 'seashell-gem':
     default:
       return (

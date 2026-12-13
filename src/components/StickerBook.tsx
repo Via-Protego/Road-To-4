@@ -6,21 +6,27 @@ import {
   RotateCcw,
   RotateCw,
   Trash2,
-  Lock,
   Sparkles,
   Image as ImageIcon,
   PlusCircle,
+  Star,
+  ShoppingBag,
+  Layers,
+  CheckCircle2,
 } from 'lucide-react';
 import { PlacedSticker, STICKER_CATALOG, STICKER_SCENES } from '../data/stickers';
 import { StickerArt } from './StickerArt';
 import { ReadAloudButton } from './ReadAloudButton';
-import { playSuccessChime, playTapSound } from '../utils/sound';
+import { playGentleTryAgain, playMilestoneFanfare, playSuccessChime, playTapSound } from '../utils/sound';
 import { speakText } from '../utils/speech';
 
 interface StickerBookProps {
+  spendableStars: number;
+  totalStars: number;
   unlockedStickers: string[];
   placedStickers: PlacedSticker[];
   activeSceneId: string;
+  onBuySticker: (stickerId: string, cost: number) => boolean;
   onChangeScene: (sceneId: string) => void;
   onAddPlacedSticker: (sticker: PlacedSticker) => void;
   onUpdatePlacedSticker: (
@@ -33,9 +39,12 @@ interface StickerBookProps {
 }
 
 export function StickerBook({
+  spendableStars,
+  totalStars,
   unlockedStickers,
   placedStickers,
   activeSceneId,
+  onBuySticker,
   onChangeScene,
   onAddPlacedSticker,
   onUpdatePlacedSticker,
@@ -43,9 +52,11 @@ export function StickerBook({
   onClearScene,
   onCelebrate,
 }: StickerBookProps) {
+  const [trayMode, setTrayMode] = useState<'my-stickers' | 'shop'>('shop');
   const [armedStickerId, setArmedStickerId] = useState<string | null>(null);
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [shopNotice, setShopNotice] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef<{ instanceId: string; pointerId: number } | null>(null);
@@ -54,6 +65,9 @@ export function StickerBook({
   const sceneStickers = placedStickers.filter((p) => p.sceneId === activeScene.id);
   const selectedPlaced = sceneStickers.find((p) => p.instanceId === selectedInstanceId) || null;
   const armedDef = STICKER_CATALOG.find((s) => s.id === armedStickerId) || null;
+
+  const ownedStickers = STICKER_CATALOG.filter((s) => unlockedStickers.includes(s.id));
+  const shopStickers = STICKER_CATALOG.filter((s) => !unlockedStickers.includes(s.id));
 
   const getRelativePercent = (clientX: number, clientY: number) => {
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -121,16 +135,34 @@ export function StickerBook({
     }
   };
 
-  const handleSelectTraySticker = (stickerId: string, unlocked: boolean, name: string, unlockRule: string) => {
-    if (!unlocked) {
-      playTapSound();
-      speakText(`${name} is locked right now. To earn it: ${unlockRule}`);
-      return;
-    }
+  const handlePickOwnedSticker = (stickerId: string, name: string) => {
     playTapSound();
     setSelectedInstanceId(null);
+    setShopNotice(null);
     setArmedStickerId((cur) => (cur === stickerId ? null : stickerId));
     speakText(`${name} ready! Tap anywhere on your sticker book picture to place it!`);
+  };
+
+  const handleBuyShopSticker = (stickerId: string, name: string, cost: number) => {
+    if (spendableStars < cost) {
+      playGentleTryAgain();
+      const needed = cost - spendableStars;
+      const msg = `You need ${needed} more ${needed === 1 ? 'star' : 'stars'} to buy ${name}. Complete a Math, Reading, or Habit mission to earn stars!`;
+      setShopNotice(msg);
+      speakText(msg);
+      return;
+    }
+
+    const bought = onBuySticker(stickerId, cost);
+    if (bought) {
+      playMilestoneFanfare();
+      onCelebrate();
+      setArmedStickerId(stickerId);
+      setTrayMode('my-stickers');
+      const msg = `Hooray! You bought ${name} for ${cost} stars! Tap anywhere on the scene above to stick it down!`;
+      setShopNotice(msg);
+      speakText(msg);
+    }
   };
 
   const handleQuickPlaceCenter = () => {
@@ -155,25 +187,38 @@ export function StickerBook({
 
   return (
     <div className="space-y-6">
-      {/* Header & Scene Picker */}
+      {/* Interactive Sticker Scene Canvas Card */}
       <section className="rounded-3xl bg-white border border-slate-200/90 shadow-sm p-5 sm:p-6 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
             <p className="text-sm font-semibold text-amber-700 tabular-nums">
-              {unlockedStickers.length} of {STICKER_CATALOG.length} Stickers Collected · {sceneStickers.length} on This Page
+              {unlockedStickers.length} of {STICKER_CATALOG.length} Stickers Owned · {sceneStickers.length} on This Scene · Total Earned: {totalStars} Stars
             </p>
             <h2 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">
-              My Interactive Sticker Book
+              Sticker Reward Shop & Scene Canvas
             </h2>
             <p className="text-base text-slate-600 mt-0.5">
-              Tap a sticker below, then tap anywhere on the scene to stick it down—or drag stickers to move them!
+              Spend stars earned from missions to collect vinyl stickers, then tap or drag them onto your storybook scenes!
             </p>
           </div>
-          <ReadAloudButton
-            text={`Welcome to your Sticker Book! You have collected ${unlockedStickers.length} of ${STICKER_CATALOG.length} stickers. Tap a sticker from your tray, then tap anywhere on the picture to stick it down!`}
-            label="Read Directions"
-            size="sm"
-          />
+
+          {/* Star Bank Balance + Read Aloud */}
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <div className="min-h-[48px] px-4 py-2 rounded-2xl bg-amber-50 border border-amber-300 inline-flex items-center gap-2.5">
+              <Star className="w-6 h-6 text-amber-500 fill-amber-400 shrink-0" aria-hidden="true" />
+              <div className="leading-tight">
+                <p className="text-[11px] font-bold text-amber-900 uppercase tracking-wide">Star Bank</p>
+                <p className="font-display text-xl font-extrabold text-slate-900 tabular-nums">
+                  {spendableStars} {spendableStars === 1 ? 'Star' : 'Stars'}
+                </p>
+              </div>
+            </div>
+            <ReadAloudButton
+              text={`Welcome to your Sticker Reward Shop! You have ${spendableStars} stars in your Star Bank to spend. Buy new stickers in the shop, or tap any sticker you own to place and drag it on your storybook scene!`}
+              label="Read Guide"
+              size="sm"
+            />
+          </div>
         </div>
 
         {/* Storybook Page Switcher */}
@@ -203,27 +248,28 @@ export function StickerBook({
           ))}
         </div>
 
+        {/* Armed Sticker Placement Prompt */}
+        {armedDef && (
+          <div className="rounded-2xl bg-amber-50 border border-amber-300 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Sparkles className="w-5 h-5 text-amber-600 shrink-0" aria-hidden="true" />
+              <p className="font-semibold text-amber-950 text-sm sm:text-base">
+                <strong>{armedDef.name}</strong> is ready! Tap anywhere on the picture below to stick it down.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleQuickPlaceCenter}
+              className="min-h-[44px] px-4 py-1.5 rounded-xl bg-amber-400 text-slate-950 font-bold text-sm hover:bg-amber-300 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <PlusCircle className="w-4 h-4" />
+              <span>Drop on Scene</span>
+            </button>
+          </div>
+        )}
+
         {/* Interactive Sticker Canvas */}
         <div className="space-y-3">
-          {armedDef && (
-            <div className="rounded-2xl bg-amber-50 border border-amber-300 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <Sparkles className="w-5 h-5 text-amber-600 shrink-0" aria-hidden="true" />
-                <p className="font-semibold text-amber-950 text-sm sm:text-base">
-                  <strong>{armedDef.name}</strong> is ready! Tap anywhere on the picture below to stick it down.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleQuickPlaceCenter}
-                className="min-h-[44px] px-4 py-1.5 rounded-xl bg-amber-400 text-slate-950 font-bold text-sm hover:bg-amber-300 inline-flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <PlusCircle className="w-4 h-4" />
-                <span>Drop on Scene</span>
-              </button>
-            </div>
-          )}
-
           <div
             ref={canvasRef}
             onClick={handleSceneClick}
@@ -243,7 +289,6 @@ export function StickerBook({
               className="w-full h-full object-cover pointer-events-none select-none"
             />
 
-            {/* Placed Draggable Stickers */}
             {sceneStickers.map((placed) => {
               const isSelected = placed.instanceId === selectedInstanceId;
               const def = STICKER_CATALOG.find((s) => s.id === placed.stickerId);
@@ -281,7 +326,7 @@ export function StickerBook({
             )}
           </div>
 
-          {/* Selected Sticker Manipulation Controls + Clear Scene */}
+          {/* Selected Sticker Edit Controls */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             {selectedPlaced ? (
               <div className="flex flex-wrap items-center gap-2">
@@ -395,65 +440,143 @@ export function StickerBook({
         </div>
       </section>
 
-      {/* Sticker Collection Showcase Grid */}
-      <section aria-labelledby="sticker-tray-heading" className="rounded-3xl bg-white border border-slate-200/90 shadow-sm p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 id="sticker-tray-heading" className="font-display text-xl sm:text-2xl font-bold text-slate-900">
-              Your Sticker Collection Tray
-            </h3>
-            <p className="text-sm sm:text-base text-slate-600">
-              Complete math, reading, calm reset, and daily habit missions to unlock all 12 vinyl stickers!
-            </p>
+      {/* Dual-Tab Sticker Shop & My Collected Stickers Tray */}
+      <section className="rounded-3xl bg-white border border-slate-200/90 shadow-sm p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div
+            role="tablist"
+            aria-label="Sticker Shop and Collection Tabs"
+            className="grid grid-cols-2 gap-2 p-1.5 bg-slate-100 rounded-2xl w-full sm:w-auto"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={trayMode === 'shop'}
+              onClick={() => {
+                playTapSound();
+                setTrayMode('shop');
+              }}
+              className={`min-h-[48px] px-5 py-2.5 rounded-xl font-display font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-all whitespace-nowrap ${
+                trayMode === 'shop'
+                  ? 'bg-white text-blue-700 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ShoppingBag className="w-4 h-4 shrink-0" />
+              <span>Sticker Shop ({shopStickers.length})</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={trayMode === 'my-stickers'}
+              onClick={() => {
+                playTapSound();
+                setTrayMode('my-stickers');
+              }}
+              className={`min-h-[48px] px-5 py-2.5 rounded-xl font-display font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-all whitespace-nowrap ${
+                trayMode === 'my-stickers'
+                  ? 'bg-white text-blue-700 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Layers className="w-4 h-4 shrink-0" />
+              <span>My Stickers ({ownedStickers.length})</span>
+            </button>
           </div>
+
+          <p className="text-sm font-semibold text-slate-600 tabular-nums">
+            Spendable Star Bank: <span className="text-amber-700 font-bold">{spendableStars} Stars</span>
+          </p>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
-          {STICKER_CATALOG.map((sticker) => {
-            const unlocked = unlockedStickers.includes(sticker.id);
-            const isArmed = armedStickerId === sticker.id;
-            return (
-              <button
-                key={sticker.id}
-                type="button"
-                onClick={() =>
-                  handleSelectTraySticker(sticker.id, unlocked, sticker.name, sticker.unlockRule)
-                }
-                className={`rounded-2xl p-4 border-2 flex flex-col items-center text-center gap-2.5 transition-all min-h-[156px] justify-between ${
-                  isArmed
-                    ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-300 shadow-sm scale-[1.01]'
-                    : unlocked
-                      ? 'bg-white border-slate-200 hover:border-blue-400 hover:bg-blue-50/40'
-                      : 'bg-slate-50 border-slate-200/80 opacity-80'
-                }`}
-              >
-                <div className="relative flex items-center justify-center pt-1">
-                  <div className={unlocked ? '' : 'grayscale opacity-35'}>
-                    <StickerArt stickerId={sticker.id} size={66} />
+        {shopNotice && (
+          <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-3 flex items-center gap-2.5 text-emerald-950 font-semibold text-sm sm:text-base">
+            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+            <span>{shopNotice}</span>
+          </div>
+        )}
+
+        {/* TAB 1: STICKER REWARD SHOP */}
+        {trayMode === 'shop' && (
+          <>
+            {shopStickers.length === 0 ? (
+              <div className="rounded-2xl bg-amber-50 border border-amber-200 p-6 text-center space-y-2">
+                <p className="font-display text-xl font-bold text-slate-900">
+                  You Collected Every Single Sticker!
+                </p>
+                <p className="text-slate-600 text-base">
+                  Switch to “My Stickers” to decorate all 4 storybook scenes!
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {shopStickers.map((sticker) => {
+                  const canAfford = spendableStars >= sticker.starCost;
+                  return (
+                    <div
+                      key={sticker.id}
+                      className="rounded-2xl p-4 border-2 border-slate-200 bg-slate-50/60 flex flex-col items-center text-center justify-between gap-3"
+                    >
+                      <div className="pt-1">
+                        <StickerArt stickerId={sticker.id} size={72} />
+                      </div>
+                      <div>
+                        <p className="font-display font-bold text-lg text-slate-900">{sticker.name}</p>
+                        <p className="text-xs text-slate-600 mt-0.5 leading-snug">{sticker.unlockRule}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleBuyShopSticker(sticker.id, sticker.name, sticker.starCost)}
+                        className={`w-full min-h-[48px] px-4 py-2.5 rounded-2xl font-display font-bold text-sm inline-flex items-center justify-center gap-2 transition-all active:scale-[0.97] ${
+                          canAfford
+                            ? 'bg-amber-400 text-slate-950 hover:bg-amber-300 shadow-xs'
+                            : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                        }`}
+                      >
+                        <Star
+                          className={`w-4 h-4 ${canAfford ? 'fill-slate-950 text-slate-950' : 'text-slate-500'}`}
+                          aria-hidden="true"
+                        />
+                        <span>Buy for {sticker.starCost} Stars</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* TAB 2: MY COLLECTED STICKERS TRAY */}
+        {trayMode === 'my-stickers' && (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
+            {ownedStickers.map((sticker) => {
+              const isArmed = armedStickerId === sticker.id;
+              return (
+                <button
+                  key={sticker.id}
+                  type="button"
+                  onClick={() => handlePickOwnedSticker(sticker.id, sticker.name)}
+                  className={`rounded-2xl p-4 border-2 flex flex-col items-center text-center gap-2.5 transition-all min-h-[156px] justify-between ${
+                    isArmed
+                      ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-300 shadow-sm scale-[1.01]'
+                      : 'bg-white border-slate-200 hover:border-blue-400 hover:bg-blue-50/40'
+                  }`}
+                >
+                  <div className="pt-1">
+                    <StickerArt stickerId={sticker.id} size={68} />
                   </div>
-                  {!unlocked && (
-                    <span className="absolute inset-0 flex items-center justify-center">
-                      <span className="w-9 h-9 rounded-full bg-slate-800/85 text-white flex items-center justify-center">
-                        <Lock className="w-4 h-4" />
-                      </span>
-                    </span>
-                  )}
-                </div>
-
-                <div>
-                  <p className="font-display font-bold text-base text-slate-900">{sticker.name}</p>
-                  <p className="text-xs text-slate-600 mt-0.5 leading-snug">
-                    {isArmed
-                      ? 'Tap scene above to place!'
-                      : unlocked
-                        ? 'Tap to pick up & place'
-                        : sticker.unlockRule}
-                  </p>
-                </div>
-              </button>
-            );
-          })}
-        </div>
+                  <div>
+                    <p className="font-display font-bold text-base text-slate-900">{sticker.name}</p>
+                    <p className="text-xs text-slate-600 mt-0.5 leading-snug">
+                      {isArmed ? 'Tap scene above to place!' : 'Tap to pick up & place'}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </section>
     </div>
   );

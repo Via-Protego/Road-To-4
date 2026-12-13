@@ -1,15 +1,21 @@
 import { useEffect, useState, useCallback } from 'react';
 import {
+  BalancePuzzle,
   DAILY_HABITS,
+  DecodableStory,
   DEFAULT_MATH_VIDEO_URL,
   DEFAULT_SPELLING_WORDS,
   INITIAL_SKILLS,
+  MissingNumberProblem,
   RubricLevel,
 } from '../data/curriculum';
 import { PlacedSticker } from '../data/stickers';
 
 export interface AppState {
+  /** Lifetime total stars earned (celebrated on Home Hub) */
   stars: number;
+  /** Spendable Star Bank balance for the Sticker Reward Shop */
+  spendableStars: number;
   skillLevels: Record<string, RubricLevel>;
   spellingWords: string[];
   mathVideoUrl: string;
@@ -18,6 +24,13 @@ export interface AppState {
   sessionMinutes: 10 | 15;
   pauseBeforeTapEnabled: boolean;
   hideSetupTipsOnLaunch: boolean;
+  /** Parent AI feature controls */
+  aiFeaturesEnabled: boolean;
+  aiIllustrationsEnabled: boolean;
+  /** AI-generated stories & fresh math sets saved locally */
+  customStories: Array<DecodableStory & { isAiGenerated?: boolean }>;
+  customMissingProblems: MissingNumberProblem[];
+  customBalancePuzzles: BalancePuzzle[];
   /** Map of YYYY-MM-DD -> array of completed habit IDs */
   habitsByDate: Record<string, string[]>;
   /** Dates (YYYY-MM-DD) where a daily mission or full habit check-in was completed */
@@ -31,7 +44,7 @@ export interface AppState {
   calmResetsCompleted: number;
   /** Last milestone day number celebrated */
   celebratedMilestones: number[];
-  /** Sticker Book state */
+  /** Sticker Book & Shop state */
   unlockedStickers: string[];
   placedStickers: PlacedSticker[];
   activeStickerSceneId: string;
@@ -82,19 +95,25 @@ function buildDefaultState(): AppState {
   for (const s of INITIAL_SKILLS) {
     skillLevels[s.id] = s.defaultLevel;
   }
-  // Seed a welcoming 2-day consecutive streak ending yesterday so completing today unlocks the 3-Day Spark badge!
   const starterDates = [getTodayKey(-2), getTodayKey(-1)];
 
   return {
     stars: 12,
+    spendableStars: 12,
     skillLevels,
     spellingWords: [...DEFAULT_SPELLING_WORDS],
     mathVideoUrl: DEFAULT_MATH_VIDEO_URL,
-    parentVoiceTipText: 'Take a deep breath, look at both sides of the equal sign, and try your strategy before tapping!',
+    parentVoiceTipText:
+      'Take a deep breath, look at both sides of the equal sign, and try your strategy before tapping!',
     parentVoiceAudioDataUrl: null,
     sessionMinutes: 10,
     pauseBeforeTapEnabled: true,
     hideSetupTipsOnLaunch: false,
+    aiFeaturesEnabled: true,
+    aiIllustrationsEnabled: true,
+    customStories: [],
+    customMissingProblems: [],
+    customBalancePuzzles: [],
     habitsByDate: {},
     completedMissionDates: starterDates,
     bestStreak: 2,
@@ -129,6 +148,12 @@ function loadInitialState(): AppState {
     return {
       ...fallback,
       ...parsed,
+      spendableStars:
+        typeof parsed.spendableStars === 'number'
+          ? parsed.spendableStars
+          : typeof parsed.stars === 'number'
+            ? parsed.stars
+            : fallback.spendableStars,
       skillLevels: {
         ...fallback.skillLevels,
         ...(parsed.skillLevels || {}),
@@ -137,7 +162,15 @@ function loadInitialState(): AppState {
         Array.isArray(parsed.spellingWords) && parsed.spellingWords.length > 0
           ? parsed.spellingWords
           : fallback.spellingWords,
-      habitsByDate: parsed.habitsByDate && typeof parsed.habitsByDate === 'object' ? parsed.habitsByDate : {},
+      customStories: Array.isArray(parsed.customStories) ? parsed.customStories : [],
+      customMissingProblems: Array.isArray(parsed.customMissingProblems)
+        ? parsed.customMissingProblems
+        : [],
+      customBalancePuzzles: Array.isArray(parsed.customBalancePuzzles)
+        ? parsed.customBalancePuzzles
+        : [],
+      habitsByDate:
+        parsed.habitsByDate && typeof parsed.habitsByDate === 'object' ? parsed.habitsByDate : {},
       completedMissionDates: Array.isArray(parsed.completedMissionDates)
         ? parsed.completedMissionDates
         : fallback.completedMissionDates,
@@ -165,7 +198,21 @@ export function useAppStore() {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
-      // Ignore storage quota errors
+      // If base64 AI story images exceed browser storage quota, save stories with fallback art paths so all progress still saves safely
+      try {
+        const compactState: AppState = {
+          ...state,
+          customStories: state.customStories.map((st) => ({
+            ...st,
+            imagePath: st.imagePath.startsWith('data:')
+              ? '/src/assets/images/hero_road_to_4s_1797020248021.jpg'
+              : st.imagePath,
+          })),
+        };
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(compactState));
+      } catch {
+        // Ignore private browsing quota errors
+      }
     }
   }, [state]);
 
@@ -189,8 +236,30 @@ export function useAppStore() {
   }, []);
 
   const addStars = useCallback((amount: number) => {
-    setState((prev) => syncStarAndStreakStickers({ ...prev, stars: prev.stars + amount }));
+    setState((prev) =>
+      syncStarAndStreakStickers({
+        ...prev,
+        stars: prev.stars + amount,
+        spendableStars: prev.spendableStars + amount,
+      })
+    );
   }, []);
+
+  const buySticker = useCallback((stickerId: string, cost: number): boolean => {
+    if (state.unlockedStickers.includes(stickerId)) return false;
+    if (state.spendableStars < cost) return false;
+    setState((prev) => {
+      if (prev.unlockedStickers.includes(stickerId) || prev.spendableStars < cost) {
+        return prev;
+      }
+      return {
+        ...prev,
+        spendableStars: prev.spendableStars - cost,
+        unlockedStickers: [...prev.unlockedStickers, stickerId],
+      };
+    });
+    return true;
+  }, [state.spendableStars, state.unlockedStickers]);
 
   const recordMathMissingSolved = useCallback(() => {
     setState((prev) => {
@@ -202,6 +271,7 @@ export function useAppStore() {
       return markTodayMissionComplete({
         ...withSticker,
         stars: withSticker.stars + 2,
+        spendableStars: withSticker.spendableStars + 2,
         mathMissingSolved: nextCount,
         skillLevels: nextLevels,
       });
@@ -218,6 +288,7 @@ export function useAppStore() {
       return markTodayMissionComplete({
         ...withSticker,
         stars: withSticker.stars + 2,
+        spendableStars: withSticker.spendableStars + 2,
         mathBalanceSolved: nextCount,
         skillLevels: nextLevels,
       });
@@ -237,6 +308,7 @@ export function useAppStore() {
         return markTodayMissionComplete({
           ...next,
           stars: next.stars + 2,
+          spendableStars: next.spendableStars + 2,
           readingTasksCompleted: nextCount,
           skillLevels: nextLevels,
         });
@@ -270,10 +342,12 @@ export function useAppStore() {
 
         const allDoneNow = updatedToday.length === DAILY_HABITS.length;
         const alreadyDoneToday = prev.completedMissionDates.includes(today);
+        const starDelta = exists ? -1 : 1;
 
         let nextState: AppState = {
           ...prev,
-          stars: exists ? Math.max(0, prev.stars - 1) : prev.stars + 1,
+          stars: Math.max(0, prev.stars + starDelta),
+          spendableStars: Math.max(0, prev.spendableStars + starDelta),
           habitsByDate: {
             ...prev.habitsByDate,
             [today]: updatedToday,
@@ -287,10 +361,12 @@ export function useAppStore() {
         if (allDoneNow) {
           const nextLevels = { ...nextState.skillLevels };
           if (nextLevels['daily-habits'] < 3) nextLevels['daily-habits'] = 3;
+          const bonus = !alreadyDoneToday ? 3 : 0;
           nextState = markTodayMissionComplete({
             ...nextState,
             skillLevels: nextLevels,
-            stars: !alreadyDoneToday ? nextState.stars + 3 : nextState.stars,
+            stars: nextState.stars + bonus,
+            spendableStars: nextState.spendableStars + bonus,
           });
           const newStreak = calculateCurrentStreak(nextState.completedMissionDates);
           if (newStreak >= 3 && nextState.skillLevels['daily-habits'] < 4) {
@@ -315,6 +391,7 @@ export function useAppStore() {
       return syncStarAndStreakStickers({
         ...next,
         stars: next.stars + 1,
+        spendableStars: next.spendableStars + 1,
         calmResetsCompleted: next.calmResetsCompleted + 1,
       });
     });
@@ -361,6 +438,29 @@ export function useAppStore() {
     }));
   }, []);
 
+  const setAiSettings = useCallback((aiFeaturesEnabled: boolean, aiIllustrationsEnabled: boolean) => {
+    setState((prev) => ({
+      ...prev,
+      aiFeaturesEnabled,
+      aiIllustrationsEnabled,
+    }));
+  }, []);
+
+  const addCustomStory = useCallback((story: DecodableStory & { isAiGenerated?: boolean }) => {
+    setState((prev) => ({
+      ...prev,
+      customStories: [story, ...prev.customStories].slice(0, 3),
+    }));
+  }, []);
+
+  const setCustomMissingProblems = useCallback((problems: MissingNumberProblem[]) => {
+    setState((prev) => ({ ...prev, customMissingProblems: problems }));
+  }, []);
+
+  const setCustomBalancePuzzles = useCallback((puzzles: BalancePuzzle[]) => {
+    setState((prev) => ({ ...prev, customBalancePuzzles: puzzles }));
+  }, []);
+
   const setHideSetupTipsOnLaunch = useCallback((hide: boolean) => {
     setState((prev) => ({ ...prev, hideSetupTipsOnLaunch: hide }));
   }, []);
@@ -380,17 +480,6 @@ export function useAppStore() {
     });
   }, []);
 
-  const markMilestoneCelebrated = useCallback((days: number) => {
-    setState((prev) => {
-      if (prev.celebratedMilestones.includes(days)) return prev;
-      return {
-        ...prev,
-        celebratedMilestones: [...prev.celebratedMilestones, days],
-      };
-    });
-  }, []);
-
-  // Sticker Book operations
   const setActiveStickerScene = useCallback((sceneId: string) => {
     setState((prev) => ({ ...prev, activeStickerSceneId: sceneId }));
   }, []);
@@ -431,8 +520,10 @@ export function useAppStore() {
   const resetAllProgress = useCallback(() => {
     const fresh = buildDefaultState();
     fresh.hideSetupTipsOnLaunch = state.hideSetupTipsOnLaunch;
+    fresh.aiFeaturesEnabled = state.aiFeaturesEnabled;
+    fresh.aiIllustrationsEnabled = state.aiIllustrationsEnabled;
     setState(fresh);
-  }, [state.hideSetupTipsOnLaunch]);
+  }, [state.hideSetupTipsOnLaunch, state.aiFeaturesEnabled, state.aiIllustrationsEnabled]);
 
   const currentStreak = calculateCurrentStreak(state.completedMissionDates);
   const todayCompletedHabits = state.habitsByDate[getTodayKey(0)] || [];
@@ -444,6 +535,7 @@ export function useAppStore() {
     todayCompletedHabits,
     todayMissionDone,
     addStars,
+    buySticker,
     recordMathMissingSolved,
     recordMathBalanceSolved,
     recordReadingTaskCompleted,
@@ -454,9 +546,12 @@ export function useAppStore() {
     setMathVideoUrl,
     setParentVoiceTip,
     setSessionSettings,
+    setAiSettings,
+    addCustomStory,
+    setCustomMissingProblems,
+    setCustomBalancePuzzles,
     setHideSetupTipsOnLaunch,
     adjustStreakDays,
-    markMilestoneCelebrated,
     setActiveStickerScene,
     addPlacedSticker,
     updatePlacedSticker,

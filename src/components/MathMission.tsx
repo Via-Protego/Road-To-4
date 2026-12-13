@@ -11,10 +11,15 @@ import {
   HelpCircle,
   PauseCircle,
   Volume2,
+  Sparkles,
+  Loader2,
+  RefreshCw,
 } from 'lucide-react';
 import {
   BALANCE_PUZZLES,
+  BalancePuzzle,
   MISSING_NUMBER_PROBLEMS,
+  MissingNumberProblem,
   STRATEGY_BADGES,
   StrategyBadge,
   getSafeYouTubeEmbedUrl,
@@ -22,6 +27,11 @@ import {
 import { ReadAloudButton } from './ReadAloudButton';
 import { playGentleTryAgain, playSuccessChime, playTapSound } from '../utils/sound';
 import { speakText } from '../utils/speech';
+import {
+  fetchFreshBalancePuzzles,
+  fetchFreshMissingProblems,
+  fetchMathHint,
+} from '../utils/aiClient';
 
 interface MathMissionProps {
   initialActivity?: string;
@@ -29,6 +39,11 @@ interface MathMissionProps {
   parentVoiceTipText: string;
   parentVoiceAudioDataUrl: string | null;
   pauseBeforeTapEnabled: boolean;
+  aiFeaturesEnabled: boolean;
+  customMissingProblems: MissingNumberProblem[];
+  customBalancePuzzles: BalancePuzzle[];
+  onSaveCustomMissingProblems: (problems: MissingNumberProblem[]) => void;
+  onSaveCustomBalancePuzzles: (puzzles: BalancePuzzle[]) => void;
   onMissingSolved: () => void;
   onBalanceSolved: () => void;
   onCelebrate: () => void;
@@ -40,6 +55,11 @@ export function MathMission({
   parentVoiceTipText,
   parentVoiceAudioDataUrl,
   pauseBeforeTapEnabled,
+  aiFeaturesEnabled,
+  customMissingProblems,
+  customBalancePuzzles,
+  onSaveCustomMissingProblems,
+  onSaveCustomBalancePuzzles,
   onMissingSolved,
   onBalanceSolved,
   onCelebrate,
@@ -48,6 +68,10 @@ export function MathMission({
     initialActivity === 'balance' ? 'balance' : 'missing'
   );
   const [videoOpen, setVideoOpen] = useState(false);
+
+  // Use starter or AI-generated sets
+  const [useAiMissingSet, setUseAiMissingSet] = useState(customMissingProblems.length > 0);
+  const [useAiBalanceSet, setUseAiBalanceSet] = useState(customBalancePuzzles.length > 0);
 
   // Pause & Try warm-up gate state
   const [pauseReady, setPauseReady] = useState(!pauseBeforeTapEnabled);
@@ -67,6 +91,12 @@ export function MathMission({
   const [balanceFeedback, setBalanceFeedback] = useState<string | null>(null);
   const [fixedRightB, setFixedRightB] = useState<number | null>(null);
 
+  // AI Coach Hint & Puzzle Generation states
+  const [aiHint, setAiHint] = useState<{ hint: string; strategyTip: string } | null>(null);
+  const [aiHintLoading, setAiHintLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [generatingSet, setGeneratingSet] = useState(false);
+
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
@@ -75,15 +105,17 @@ export function MathMission({
     }
   }, [initialActivity]);
 
-  // Reset Pause & Try timer when switching problems if enabled
+  // Clear AI hint & reset Pause & Try timer when switching problems
   useEffect(() => {
+    setAiHint(null);
+    setAiError(null);
     if (!pauseBeforeTapEnabled) {
       setPauseReady(true);
       return;
     }
     setPauseReady(false);
     setPauseSeconds(3);
-  }, [missingIndex, balanceIndex, activity, pauseBeforeTapEnabled]);
+  }, [missingIndex, balanceIndex, activity, pauseBeforeTapEnabled, useAiMissingSet, useAiBalanceSet]);
 
   useEffect(() => {
     if (pauseReady || !pauseBeforeTapEnabled) return;
@@ -95,9 +127,19 @@ export function MathMission({
     return () => window.clearTimeout(t);
   }, [pauseReady, pauseSeconds, pauseBeforeTapEnabled]);
 
+  const activeMissingList =
+    useAiMissingSet && customMissingProblems.length > 0
+      ? customMissingProblems
+      : MISSING_NUMBER_PROBLEMS;
+
+  const activeBalanceList =
+    useAiBalanceSet && customBalancePuzzles.length > 0
+      ? customBalancePuzzles
+      : BALANCE_PUZZLES;
+
   const embedUrl = getSafeYouTubeEmbedUrl(mathVideoUrl);
-  const problem = MISSING_NUMBER_PROBLEMS[missingIndex % MISSING_NUMBER_PROBLEMS.length];
-  const puzzle = BALANCE_PUZZLES[balanceIndex % BALANCE_PUZZLES.length];
+  const problem = activeMissingList[missingIndex % activeMissingList.length];
+  const puzzle = activeBalanceList[balanceIndex % activeBalanceList.length];
 
   const handlePlayParentVoice = () => {
     if (parentVoiceAudioDataUrl) {
@@ -111,6 +153,67 @@ export function MathMission({
       }
     } else {
       speakText(parentVoiceTipText);
+    }
+  };
+
+  // AI Math Strategy Hint Handler
+  const handleAskAiCoach = async () => {
+    if (!aiFeaturesEnabled || aiHintLoading) return;
+    playTapSound();
+    setAiHintLoading(true);
+    setAiError(null);
+    try {
+      const equationText =
+        activity === 'missing'
+          ? problem.resultOnLeft
+            ? `__ = ${problem.leftA} ${problem.op} ${problem.leftB}`
+            : `${problem.leftA ?? '__'} ${problem.op} ${problem.leftB ?? '__'} = ${problem.rightResult}`
+          : `${puzzle.leftA} ${puzzle.leftOp} ${puzzle.leftB} = ${puzzle.rightA} ${puzzle.rightOp} ${puzzle.rightB}`;
+
+      const res = await fetchMathHint(activity, equationText);
+      setAiHint(res);
+      speakText(`${res.strategyTip}. ${res.hint}`);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Could not reach the Math Coach right now.');
+    } finally {
+      setAiHintLoading(false);
+    }
+  };
+
+  // Fresh Custom AI Puzzles Handler
+  const handleGenerateFreshSet = async () => {
+    if (!aiFeaturesEnabled || generatingSet) return;
+    playTapSound();
+    setGeneratingSet(true);
+    setAiError(null);
+    try {
+      if (activity === 'missing') {
+        const res = await fetchFreshMissingProblems();
+        onSaveCustomMissingProblems(res.problems);
+        setUseAiMissingSet(true);
+        setMissingIndex(0);
+        setMissingSolved(false);
+        setMissingFeedback(null);
+        setSelectedStrategy(null);
+        setShowHint(false);
+        setTappedNumberLine(null);
+        playSuccessChime();
+        speakText('Your brand-new missing number practice set is ready!');
+      } else {
+        const res = await fetchFreshBalancePuzzles();
+        onSaveCustomBalancePuzzles(res.puzzles);
+        setUseAiBalanceSet(true);
+        setBalanceIndex(0);
+        setBalanceStage('decide');
+        setBalanceFeedback(null);
+        setFixedRightB(null);
+        playSuccessChime();
+        speakText('Your brand-new equal sign balance puzzles are ready!');
+      }
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Could not generate a fresh math set right now.');
+    } finally {
+      setGeneratingSet(false);
     }
   };
 
@@ -140,7 +243,7 @@ export function MathMission({
 
   const handleNextMissing = () => {
     playTapSound();
-    setMissingIndex((i) => (i + 1) % MISSING_NUMBER_PROBLEMS.length);
+    setMissingIndex((i) => (i + 1) % activeMissingList.length);
     setMissingSolved(false);
     setMissingFeedback(null);
     setSelectedStrategy(null);
@@ -211,13 +314,12 @@ export function MathMission({
 
   const handleNextBalance = () => {
     playTapSound();
-    setBalanceIndex((i) => (i + 1) % BALANCE_PUZZLES.length);
+    setBalanceIndex((i) => (i + 1) % activeBalanceList.length);
     setBalanceStage('decide');
     setBalanceFeedback(null);
     setFixedRightB(null);
   };
 
-  // Number line arc range for Activity A
   const hopStart = Math.min(problem.partA, problem.whole);
   const hopEnd = problem.whole;
 
@@ -235,9 +337,7 @@ export function MathMission({
               <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
                 Missing Numbers & Equal Sign Superpower
               </h2>
-              <p className="text-sm sm:text-base text-slate-600 mt-0.5">
-                {parentVoiceTipText}
-              </p>
+              <p className="text-sm sm:text-base text-slate-600 mt-0.5">{parentVoiceTipText}</p>
             </div>
           </div>
 
@@ -350,6 +450,13 @@ export function MathMission({
         </div>
       )}
 
+      {/* AI Coach Error Banner */}
+      {aiError && (
+        <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 text-rose-900 text-sm font-semibold">
+          {aiError}
+        </div>
+      )}
+
       {/* ================================================================= */}
       {/* ACTIVITY A: MISSING-NUMBER EQUATIONS WITHIN 20                     */}
       {/* ================================================================= */}
@@ -358,14 +465,15 @@ export function MathMission({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="text-sm font-semibold text-slate-500">
-                Puzzle {(missingIndex % MISSING_NUMBER_PROBLEMS.length) + 1} of {MISSING_NUMBER_PROBLEMS.length} · Level 2 to 4
+                {useAiMissingSet && customMissingProblems.length > 0 ? 'AI Fresh Set' : 'Starter Set'} · Puzzle{' '}
+                {(missingIndex % activeMissingList.length) + 1} of {activeMissingList.length}
               </p>
               <h3 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">
                 Find the Missing Number
               </h3>
             </div>
-            <div className="flex items-center gap-2">
-              <ReadAloudButton text={problem.spokenPrompt} label="Read Problem" />
+            <div className="flex flex-wrap items-center gap-2">
+              <ReadAloudButton text={problem.spokenPrompt} label="Read Problem" size="sm" />
               <button
                 type="button"
                 onClick={() => {
@@ -377,8 +485,66 @@ export function MathMission({
                 <Lightbulb className="w-5 h-5 text-amber-500" aria-hidden="true" />
                 <span>{showHint ? 'Hide Clue' : 'Show Clue'}</span>
               </button>
+              {aiFeaturesEnabled && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleAskAiCoach}
+                    disabled={aiHintLoading}
+                    className="min-h-[48px] px-4 py-2 rounded-2xl bg-amber-400 text-slate-950 font-semibold text-sm hover:bg-amber-300 inline-flex items-center gap-2 whitespace-nowrap disabled:opacity-60"
+                  >
+                    {aiHintLoading ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-4 h-4" />
+                    )}
+                    <span>Ask My Math Coach</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleGenerateFreshSet}
+                    disabled={generatingSet}
+                    className="min-h-[48px] px-4 py-2 rounded-2xl bg-blue-50 border border-blue-200 text-blue-800 font-semibold text-sm hover:bg-blue-100 inline-flex items-center gap-2 whitespace-nowrap disabled:opacity-60"
+                  >
+                    {generatingSet ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-4 h-4" />
+                    )}
+                    <span>New AI Practice Set</span>
+                  </button>
+                </>
+              )}
+              {useAiMissingSet && customMissingProblems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playTapSound();
+                    setUseAiMissingSet(false);
+                    setMissingIndex(0);
+                    setMissingSolved(false);
+                    setMissingFeedback(null);
+                  }}
+                  className="min-h-[48px] px-3.5 py-2 rounded-2xl bg-slate-100 text-slate-700 font-semibold text-xs hover:bg-slate-200 whitespace-nowrap"
+                >
+                  Back to Starter Set
+                </button>
+              )}
             </div>
           </div>
+
+          {/* AI Strategy Coach Card */}
+          {aiHint && (
+            <div className="rounded-2xl bg-blue-50 border border-blue-200 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <p className="text-xs font-bold text-blue-800">
+                  Math Coach Clue · {aiHint.strategyTip}
+                </p>
+                <p className="text-base sm:text-lg font-semibold text-slate-900">{aiHint.hint}</p>
+              </div>
+              <ReadAloudButton text={`${aiHint.strategyTip}. ${aiHint.hint}`} label="Hear Coach" size="sm" />
+            </div>
+          )}
 
           {/* Giant Equation Display */}
           <div className="rounded-3xl bg-slate-50 border border-slate-200 py-6 px-4 flex flex-wrap items-center justify-center gap-3 sm:gap-5 font-display text-4xl sm:text-6xl font-extrabold text-slate-900 tabular-nums">
@@ -440,9 +606,8 @@ export function MathMission({
             </div>
           )}
 
-          {/* Visual Manipulatives Grid: Part-Part-Whole Blocks + Interactive Number Line */}
+          {/* Visual Manipulatives Grid */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Part-Part-Whole Visual Blocks */}
             <div className="rounded-2xl bg-slate-50/80 border border-slate-200 p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <h4 className="font-display font-bold text-lg text-slate-900">Part-Part-Whole Blocks</h4>
@@ -451,7 +616,6 @@ export function MathMission({
                 </span>
               </div>
 
-              {/* Whole Bar */}
               <div className="space-y-1.5">
                 <p className="text-xs font-semibold text-slate-500">Whole Total</p>
                 <div className="p-2.5 rounded-xl bg-white border border-slate-200 flex flex-wrap gap-1.5">
@@ -468,7 +632,6 @@ export function MathMission({
                 </div>
               </div>
 
-              {/* Two Parts */}
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <p className="text-xs font-semibold text-slate-500 tabular-nums">
@@ -511,18 +674,14 @@ export function MathMission({
               </div>
             </div>
 
-            {/* Interactive 0–20 Number Line */}
             <div className="rounded-2xl bg-slate-50/80 border border-slate-200 p-5 flex flex-col justify-between gap-4">
               <div className="flex items-center justify-between">
                 <h4 className="font-display font-bold text-lg text-slate-900">Number Line (0–20)</h4>
-                <span className="text-xs font-semibold text-slate-500">
-                  Tap numbers to count hops!
-                </span>
+                <span className="text-xs font-semibold text-slate-500">Tap numbers to count hops!</span>
               </div>
 
               <div className="overflow-x-auto pb-2">
                 <div className="min-w-[420px] pt-6 pb-2">
-                  {/* SVG Hop Arcs shown when Hint or Solved */}
                   <svg viewBox="0 0 420 40" className="w-full h-10 overflow-visible" aria-hidden="true">
                     <line x1="10" y1="34" x2="410" y2="34" stroke="#94A3B8" strokeWidth="3" strokeLinecap="round" />
                     {(showHint || missingSolved) &&
@@ -585,9 +744,7 @@ export function MathMission({
 
           {/* Number Choice Tiles */}
           <div className="space-y-3">
-            <p className="font-display font-bold text-lg text-slate-900">
-              Tap the missing number:
-            </p>
+            <p className="font-display font-bold text-lg text-slate-900">Tap the missing number:</p>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
               {problem.choices.map((choice) => {
                 const isCorrectSolved = missingSolved && choice === problem.answer;
@@ -688,25 +845,84 @@ export function MathMission({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="text-sm font-semibold text-slate-500">
-                Balance Scale {(balanceIndex % BALANCE_PUZZLES.length) + 1} of {BALANCE_PUZZLES.length} · Level 2 to 4
+                {useAiBalanceSet && customBalancePuzzles.length > 0 ? 'AI Fresh Set' : 'Starter Set'} · Scale{' '}
+                {(balanceIndex % activeBalanceList.length) + 1} of {activeBalanceList.length}
               </p>
               <h3 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">
                 Is the Equal Sign Balanced?
               </h3>
             </div>
-            <ReadAloudButton text={puzzle.spokenEquation} label="Read Equation" />
+            <div className="flex flex-wrap items-center gap-2">
+              <ReadAloudButton text={puzzle.spokenEquation} label="Read Equation" size="sm" />
+              {aiFeaturesEnabled && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleAskAiCoach}
+                    disabled={aiHintLoading}
+                    className="min-h-[48px] px-4 py-2 rounded-2xl bg-amber-400 text-slate-950 font-semibold text-sm hover:bg-amber-300 inline-flex items-center gap-2 whitespace-nowrap disabled:opacity-60"
+                  >
+                    {aiHintLoading ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-4 h-4" />
+                    )}
+                    <span>Ask My Math Coach</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleGenerateFreshSet}
+                    disabled={generatingSet}
+                    className="min-h-[48px] px-4 py-2 rounded-2xl bg-blue-50 border border-blue-200 text-blue-800 font-semibold text-sm hover:bg-blue-100 inline-flex items-center gap-2 whitespace-nowrap disabled:opacity-60"
+                  >
+                    {generatingSet ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-4 h-4" />
+                    )}
+                    <span>New AI Practice Set</span>
+                  </button>
+                </>
+              )}
+              {useAiBalanceSet && customBalancePuzzles.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playTapSound();
+                    setUseAiBalanceSet(false);
+                    setBalanceIndex(0);
+                    setBalanceStage('decide');
+                    setBalanceFeedback(null);
+                    setFixedRightB(null);
+                  }}
+                  className="min-h-[48px] px-3.5 py-2 rounded-2xl bg-slate-100 text-slate-700 font-semibold text-xs hover:bg-slate-200 whitespace-nowrap"
+                >
+                  Back to Starter Set
+                </button>
+              )}
+            </div>
           </div>
+
+          {aiHint && (
+            <div className="rounded-2xl bg-blue-50 border border-blue-200 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <p className="text-xs font-bold text-blue-800">
+                  Math Coach Clue · {aiHint.strategyTip}
+                </p>
+                <p className="text-base sm:text-lg font-semibold text-slate-900">{aiHint.hint}</p>
+              </div>
+              <ReadAloudButton text={`${aiHint.strategyTip}. ${aiHint.hint}`} label="Hear Coach" size="sm" />
+            </div>
+          )}
 
           {/* Animated Balance Scale Stage */}
           <div className="rounded-3xl bg-slate-50 border border-slate-200 p-5 sm:p-8 flex flex-col items-center">
             <div className="w-full max-w-xl relative pt-4 pb-2">
-              {/* Tilting Beam + Pans */}
               <div
                 style={{ transform: `rotate(${tiltDegrees}deg)` }}
                 className="transition-transform duration-500 ease-out origin-center"
               >
                 <div className="grid grid-cols-11 items-end gap-2">
-                  {/* Left Pan */}
                   <div className="col-span-5 flex flex-col items-center">
                     <div
                       className={`w-full rounded-2xl border-2 px-3 py-4 text-center shadow-xs transition-colors ${
@@ -727,7 +943,6 @@ export function MathMission({
                     <div className="w-2 h-5 bg-slate-400" />
                   </div>
 
-                  {/* Center Equal Pivot */}
                   <div className="col-span-1 flex flex-col items-center justify-center pb-5">
                     <div
                       className={`w-12 h-12 rounded-2xl font-display text-3xl font-extrabold flex items-center justify-center shadow-sm ${
@@ -740,7 +955,6 @@ export function MathMission({
                     </div>
                   </div>
 
-                  {/* Right Pan */}
                   <div className="col-span-5 flex flex-col items-center">
                     <div
                       className={`w-full rounded-2xl border-2 px-3 py-4 text-center shadow-xs transition-colors ${
@@ -778,11 +992,9 @@ export function MathMission({
                   </div>
                 </div>
 
-                {/* Horizontal Scale Bar */}
                 <div className="h-3.5 w-full rounded-full bg-slate-700 shadow-xs" />
               </div>
 
-              {/* Triangle Fulcrum Base */}
               <div className="flex flex-col items-center -mt-1">
                 <div className="w-0 h-0 border-l-[24px] border-l-transparent border-r-[24px] border-r-transparent border-b-[34px] border-b-slate-700" />
                 <div className="w-36 h-3 rounded-full bg-slate-800" />
@@ -798,7 +1010,6 @@ export function MathMission({
             </p>
           </div>
 
-          {/* Decision Buttons (Stage 1) */}
           {balanceStage === 'decide' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <button
@@ -828,7 +1039,6 @@ export function MathMission({
             </div>
           )}
 
-          {/* Replacement Number Tiles (Stage 2 when False) */}
           {balanceStage === 'fix' && puzzle.fixChoices && (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -857,7 +1067,6 @@ export function MathMission({
             </div>
           )}
 
-          {/* Feedback Banner */}
           {balanceFeedback && (
             <div
               className={`rounded-2xl p-5 border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${

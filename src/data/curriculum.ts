@@ -611,6 +611,7 @@ export interface DecodableStory {
   focusWords: string[];
   sentences: string[];
   questions: StoryQuestion[];
+  isAiGenerated?: boolean;
 }
 
 export const DECODABLE_STORIES: DecodableStory[] = [

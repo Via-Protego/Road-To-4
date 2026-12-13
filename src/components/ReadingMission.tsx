@@ -10,27 +10,54 @@ import {
   ArrowLeft,
   ArrowRight,
   AlertCircle,
+  Loader2,
+  Wand2,
+  Trees,
+  Rocket,
+  Dog,
+  Waves,
 } from 'lucide-react';
 import {
   DECODABLE_STORIES,
+  DecodableStory,
   SENTENCE_CHALLENGES,
   SentenceChip,
   parseWordToTiles,
 } from '../data/curriculum';
 import { ReadAloudButton } from './ReadAloudButton';
-import { playGentleTryAgain, playSuccessChime, playTapSound } from '../utils/sound';
+import { playGentleTryAgain, playMilestoneFanfare, playSuccessChime, playTapSound } from '../utils/sound';
 import { speakPhoneme, speakText } from '../utils/speech';
+import {
+  fetchGeneratedStory,
+  fetchSentenceFeedback,
+  StoryThemeKey,
+} from '../utils/aiClient';
 
 interface ReadingMissionProps {
   initialActivity?: string;
   spellingWords: string[];
+  aiFeaturesEnabled: boolean;
+  aiIllustrationsEnabled: boolean;
+  customStories: Array<DecodableStory & { isAiGenerated?: boolean }>;
+  onAddCustomStory: (story: DecodableStory & { isAiGenerated?: boolean }) => void;
   onCompleteTask: (kind: 'blends' | 'sentences' | 'stories') => void;
   onCelebrate: () => void;
 }
 
+const STORY_THEMES: { key: StoryThemeKey; label: string; icon: typeof Trees; colorClass: string }[] = [
+  { key: 'forest', label: 'Sunny Forest', icon: Trees, colorClass: 'bg-emerald-50 border-emerald-300 text-emerald-950 hover:bg-emerald-100' },
+  { key: 'space', label: 'Space Explorer', icon: Rocket, colorClass: 'bg-blue-50 border-blue-300 text-blue-950 hover:bg-blue-100' },
+  { key: 'puppy', label: 'Friendly Puppy', icon: Dog, colorClass: 'bg-amber-50 border-amber-300 text-amber-950 hover:bg-amber-100' },
+  { key: 'ocean', label: 'Ocean Adventure', icon: Waves, colorClass: 'bg-sky-50 border-sky-300 text-sky-950 hover:bg-sky-100' },
+];
+
 export function ReadingMission({
   initialActivity,
   spellingWords,
+  aiFeaturesEnabled,
+  aiIllustrationsEnabled,
+  customStories,
+  onAddCustomStory,
   onCompleteTask,
   onCelebrate,
 }: ReadingMissionProps) {
@@ -57,18 +84,25 @@ export function ReadingMission({
     goodOrder: boolean;
     message: string;
   } | null>(null);
+  const [aiSentenceCoach, setAiSentenceCoach] = useState<{ praise: string; stretchIdea: string } | null>(null);
+  const [aiSentenceLoading, setAiSentenceLoading] = useState(false);
+  const [aiSentenceError, setAiSentenceError] = useState<string | null>(null);
 
   // Activity C: Mini Decodable Stories state
+  const allStories = useMemo(() => [...customStories, ...DECODABLE_STORIES], [customStories]);
   const [storyIndex, setStoryIndex] = useState(0);
   const [storyAnswers, setStoryAnswers] = useState<Record<string, number>>({});
   const [storyCelebratedIds, setStoryCelebratedIds] = useState<string[]>([]);
+  const [storyGenerating, setStoryGenerating] = useState(false);
+  const [storyError, setStoryError] = useState<string | null>(null);
+  const [storyNotice, setStoryNotice] = useState<string | null>(null);
 
   const safeWords = spellingWords.length > 0 ? spellingWords : ['grin', 'spin', 'frog'];
   const currentWordRaw = safeWords[wordIndex % safeWords.length];
   const parsedWord = useMemo(() => parseWordToTiles(currentWordRaw), [currentWordRaw]);
 
   const challenge = SENTENCE_CHALLENGES[challengeIndex % SENTENCE_CHALLENGES.length];
-  const story = DECODABLE_STORIES[storyIndex % DECODABLE_STORIES.length];
+  const story = allStories[storyIndex % allStories.length];
 
   // Activity A handlers
   const handleTapTile = (idx: number) => {
@@ -87,7 +121,7 @@ export function ReadingMission({
     if (isSweeping || parsedWord.tiles.length === 0) return;
     setIsSweeping(true);
 
-    parsedWord.tiles.forEach((tile, idx) => {
+    parsedWord.tiles.forEach((_tile, idx) => {
       window.setTimeout(() => {
         setActiveTileIndex(idx);
         playTapSound();
@@ -125,6 +159,8 @@ export function ReadingMission({
   const handleToggleChip = (chipId: string) => {
     playTapSound();
     setSentenceChecked(null);
+    setAiSentenceCoach(null);
+    setAiSentenceError(null);
     setSelectedChipIds((prev) =>
       prev.includes(chipId) ? prev.filter((id) => id !== chipId) : [...prev, chipId]
     );
@@ -135,6 +171,7 @@ export function ReadingMission({
     if (nextIdx < 0 || nextIdx >= selectedChipIds.length) return;
     playTapSound();
     setSentenceChecked(null);
+    setAiSentenceCoach(null);
     setSelectedChipIds((prev) => {
       const copy = [...prev];
       const temp = copy[idx];
@@ -144,7 +181,7 @@ export function ReadingMission({
     });
   };
 
-  const handleCheckSentence = () => {
+  const handleCheckSentence = async () => {
     const hasCapital = capitalizeFirst && chosenChips.length > 0;
     const hasPunctuation = punctuation === '.' || punctuation === '!' || punctuation === '?';
     const hasStarter = chosenChips.some((c) => c.role === 'starter');
@@ -152,7 +189,6 @@ export function ReadingMission({
     const hasModifier = chosenChips.some((c) => c.role === 'adjective' || c.role === 'preposition');
     const hasStarterAndDetail = hasStarter && (hasConjunction || hasModifier) && chosenChips.length >= 5;
 
-    // Check sensible word order: starter/subject near start, conjunction not first or last, and mostly non-decreasing chip index order
     const indices = chosenChips.map((c) => challenge.chips.findIndex((orig) => orig.id === c.id));
     let inversions = 0;
     for (let i = 0; i < indices.length - 1; i += 1) {
@@ -195,6 +231,20 @@ export function ReadingMission({
       });
       speakText(msg);
     }
+
+    // Trigger warm AI Writing Coach feedback automatically if AI is enabled and sentence has words
+    if (aiFeaturesEnabled && builtSentenceText.trim().length > 0) {
+      setAiSentenceLoading(true);
+      setAiSentenceError(null);
+      try {
+        const fb = await fetchSentenceFeedback(builtSentenceText, challenge.starterWord, passed);
+        setAiSentenceCoach(fb);
+      } catch (err) {
+        setAiSentenceError(err instanceof Error ? err.message : 'AI Writing Coach is resting right now.');
+      } finally {
+        setAiSentenceLoading(false);
+      }
+    }
   };
 
   const handleSwitchChallenge = (nextIdx: number) => {
@@ -204,9 +254,41 @@ export function ReadingMission({
     setCapitalizeFirst(false);
     setPunctuation('');
     setSentenceChecked(null);
+    setAiSentenceCoach(null);
+    setAiSentenceError(null);
   };
 
   // Activity C handlers
+  const handleGenerateAiStory = async (theme: StoryThemeKey, label: string) => {
+    if (!aiFeaturesEnabled || storyGenerating) return;
+    playTapSound();
+    setStoryGenerating(true);
+    setStoryError(null);
+    setStoryNotice(null);
+    speakText(
+      aiIllustrationsEnabled
+        ? `Writing a brand-new ${label} story with your weekly words and painting a picture!`
+        : `Writing a brand-new ${label} story with your weekly spelling words!`
+    );
+    try {
+      const res = await fetchGeneratedStory(theme, safeWords, aiIllustrationsEnabled);
+      onAddCustomStory(res.story);
+      setStoryIndex(0);
+      playMilestoneFanfare();
+      onCelebrate();
+      if (res.illustrationWarning) {
+        setStoryNotice(res.illustrationWarning);
+      } else {
+        setStoryNotice(`Your brand-new story "${res.story.title}" is ready to read!`);
+      }
+      speakText(`Your new story ${res.story.title} is ready!`);
+    } catch (err) {
+      setStoryError(err instanceof Error ? err.message : 'Could not create a new story right now.');
+    } finally {
+      setStoryGenerating(false);
+    }
+  };
+
   const handleSelectStoryAnswer = (questionId: string, choiceIdx: number, correctIdx: number) => {
     setStoryAnswers((prev) => ({ ...prev, [questionId]: choiceIdx }));
     if (choiceIdx === correctIdx) {
@@ -328,7 +410,6 @@ export function ReadingMission({
             />
           </div>
 
-          {/* Interactive Word Deck Selector */}
           <div className="flex flex-wrap gap-2">
             {safeWords.map((w, idx) => {
               const selected = idx === wordIndex % safeWords.length;
@@ -357,7 +438,6 @@ export function ReadingMission({
             })}
           </div>
 
-          {/* Phoneme Tiles Stage */}
           <div className="rounded-3xl bg-slate-50 border border-slate-200 p-6 sm:p-10 flex flex-col items-center gap-7">
             <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4">
               {parsedWord.tiles.map((tile, idx) => {
@@ -398,7 +478,6 @@ export function ReadingMission({
               })}
             </div>
 
-            {/* Sweep & Blend Bar */}
             <button
               type="button"
               onClick={handleBlendWholeWord}
@@ -410,7 +489,6 @@ export function ReadingMission({
               <ArrowRight className="w-5 h-5 shrink-0" aria-hidden="true" />
             </button>
 
-            {/* Prev / Next Navigation */}
             <div className="flex items-center justify-between w-full max-w-md pt-1">
               <button
                 type="button"
@@ -440,7 +518,7 @@ export function ReadingMission({
       )}
 
       {/* ================================================================= */}
-      {/* ACTIVITY B: SENTENCE EXPANDER                                     */}
+      {/* ACTIVITY B: SENTENCE EXPANDER + AI WRITING COACH                  */}
       {/* ================================================================= */}
       {activity === 'sentences' && (
         <section className="rounded-3xl bg-white border border-slate-200/90 shadow-sm p-5 sm:p-8 space-y-6">
@@ -458,7 +536,6 @@ export function ReadingMission({
             <ReadAloudButton text={challenge.prompt} label="Read Prompt" />
           </div>
 
-          {/* Starter Word Tabs */}
           <div className="flex flex-wrap gap-2">
             {SENTENCE_CHALLENGES.map((item, idx) => (
               <button
@@ -476,7 +553,6 @@ export function ReadingMission({
             ))}
           </div>
 
-          {/* Sentence Builder Tray */}
           <div className="rounded-3xl bg-slate-50 border-2 border-dashed border-slate-300 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="font-display font-bold text-base text-slate-800">Your Sentence:</p>
@@ -492,6 +568,8 @@ export function ReadingMission({
                     setCapitalizeFirst(false);
                     setPunctuation('');
                     setSentenceChecked(null);
+                    setAiSentenceCoach(null);
+                    setAiSentenceError(null);
                   }}
                   className="min-h-[48px] px-3.5 py-2 rounded-2xl bg-white border border-slate-300 text-slate-700 font-semibold text-sm hover:bg-slate-100 inline-flex items-center gap-1.5"
                 >
@@ -551,7 +629,6 @@ export function ReadingMission({
             )}
           </div>
 
-          {/* Tappable Word Chips Bank */}
           <div className="space-y-3">
             <p className="font-display font-bold text-base text-slate-800">
               Tap word chips (Starter word, Conjunctions, Adjectives & Prepositions):
@@ -594,7 +671,6 @@ export function ReadingMission({
             </div>
           </div>
 
-          {/* Capitalization & Ending Punctuation Polish Bar */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
             <div className="space-y-2">
               <p className="text-sm font-bold text-slate-700">1. Capital First Letter</p>
@@ -659,37 +735,70 @@ export function ReadingMission({
             </button>
           </div>
 
-          {/* Automatic Check Results */}
+          {/* Automatic Grammar Check + AI Writing Coach */}
           {sentenceChecked && (
-            <div
-              className={`rounded-2xl p-5 border space-y-3 ${
-                sentenceChecked.passed
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
-                  : 'bg-amber-50 border-amber-200 text-amber-950'
-              }`}
-            >
-              <p className="font-display font-bold text-lg">{sentenceChecked.message}</p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm font-semibold">
-                {[
-                  { ok: sentenceChecked.hasCapital, label: 'Capital first letter' },
-                  { ok: sentenceChecked.hasPunctuation, label: 'Ending punctuation (. ! ?)' },
-                  { ok: sentenceChecked.hasStarterAndDetail, label: 'Starter word + expanding details' },
-                  { ok: sentenceChecked.goodOrder, label: 'Smooth word order' },
-                ].map((row) => (
-                  <div key={row.label} className="flex items-center gap-2">
-                    {row.ok ? (
-                      <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                    ) : (
-                      <AlertCircle className="w-5 h-5 text-amber-700 shrink-0" />
-                    )}
-                    <span>{row.label}</span>
-                  </div>
-                ))}
+            <div className="space-y-3">
+              <div
+                className={`rounded-2xl p-5 border space-y-3 ${
+                  sentenceChecked.passed
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                    : 'bg-amber-50 border-amber-200 text-amber-950'
+                }`}
+              >
+                <p className="font-display font-bold text-lg">{sentenceChecked.message}</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm font-semibold">
+                  {[
+                    { ok: sentenceChecked.hasCapital, label: 'Capital first letter' },
+                    { ok: sentenceChecked.hasPunctuation, label: 'Ending punctuation (. ! ?)' },
+                    { ok: sentenceChecked.hasStarterAndDetail, label: 'Starter word + expanding details' },
+                    { ok: sentenceChecked.goodOrder, label: 'Smooth word order' },
+                  ].map((row) => (
+                    <div key={row.label} className="flex items-center gap-2">
+                      {row.ok ? (
+                        <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-5 h-5 text-amber-700 shrink-0" />
+                      )}
+                      <span>{row.label}</span>
+                    </div>
+                  ))}
+                </div>
+                {!sentenceChecked.passed && (
+                  <p className="text-sm text-slate-700 pt-1">
+                    Example idea: <span className="font-semibold">“{challenge.exampleSentence}”</span>
+                  </p>
+                )}
               </div>
-              {!sentenceChecked.passed && (
-                <p className="text-sm text-slate-700 pt-1">
-                  Example idea: <span className="font-semibold">“{challenge.exampleSentence}”</span>
-                </p>
+
+              {aiFeaturesEnabled && (
+                <div className="rounded-2xl bg-blue-50/90 border border-blue-200 p-5">
+                  {aiSentenceLoading ? (
+                    <div className="flex items-center gap-3 text-blue-900 font-semibold">
+                      <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                      <span>AI Writing Coach is reading your sentence...</span>
+                    </div>
+                  ) : aiSentenceError ? (
+                    <p className="text-sm font-semibold text-rose-700">{aiSentenceError}</p>
+                  ) : aiSentenceCoach ? (
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                      <div className="space-y-1.5">
+                        <div className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-800">
+                          <Sparkles className="w-4 h-4" />
+                          <span>AI Writing Coach Praise & Idea</span>
+                        </div>
+                        <p className="text-base font-bold text-slate-900">{aiSentenceCoach.praise}</p>
+                        <p className="text-sm sm:text-base text-slate-700">
+                          Next Level Idea: {aiSentenceCoach.stretchIdea}
+                        </p>
+                      </div>
+                      <ReadAloudButton
+                        text={`${aiSentenceCoach.praise} Here is a fun next-level idea: ${aiSentenceCoach.stretchIdea}`}
+                        label="Hear Coach"
+                        size="sm"
+                      />
+                    </div>
+                  ) : null}
+                </div>
               )}
             </div>
           )}
@@ -697,13 +806,80 @@ export function ReadingMission({
       )}
 
       {/* ================================================================= */}
-      {/* ACTIVITY C: MINI DECODABLE STORY & STORY CHAT                     */}
+      {/* ACTIVITY C: MINI DECODABLE STORIES + AI STORY & ART GENERATOR     */}
       {/* ================================================================= */}
       {activity === 'stories' && (
         <section className="space-y-6">
-          {/* Story Picker */}
+          {/* AI Decodable Story Generator Card (Zero Typing — Big Theme Buttons!) */}
+          {aiFeaturesEnabled && (
+            <div className="rounded-3xl bg-white border border-blue-200/90 shadow-sm p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-amber-400 text-slate-950 flex items-center justify-center shrink-0">
+                    <Wand2 className="w-6 h-6" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-blue-700">
+                      AI Story Maker · Uses Your Weekly Spelling Words
+                    </p>
+                    <h3 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
+                      Tap a Theme to Create a Brand-New Story!
+                    </h3>
+                  </div>
+                </div>
+                <ReadAloudButton
+                  text="Tap any theme button—Sunny Forest, Space Explorer, Friendly Puppy, or Ocean Adventure—to write a brand-new decodable story with your weekly spelling words and a custom illustration!"
+                  label="Read Choices"
+                  size="sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                {STORY_THEMES.map((t) => {
+                  const Icon = t.icon;
+                  return (
+                    <button
+                      key={t.key}
+                      type="button"
+                      disabled={storyGenerating}
+                      onClick={() => handleGenerateAiStory(t.key, t.label)}
+                      className={`min-h-[58px] px-4 py-3 rounded-2xl border-2 font-display font-bold text-base inline-flex items-center justify-center gap-2.5 transition-all active:scale-[0.97] disabled:opacity-55 ${t.colorClass}`}
+                    >
+                      <Icon className="w-5 h-5 shrink-0" aria-hidden="true" />
+                      <span>{t.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {storyGenerating && (
+                <div className="rounded-2xl bg-blue-50 border border-blue-200 p-4 flex items-center gap-3 text-blue-950 font-semibold">
+                  <Loader2 className="w-5 h-5 animate-spin text-blue-600 shrink-0" />
+                  <span>
+                    {aiIllustrationsEnabled
+                      ? 'Writing your custom 1st-grade story and painting a storybook illustration...'
+                      : 'Writing your custom 1st-grade story with your weekly words...'}
+                  </span>
+                </div>
+              )}
+
+              {storyNotice && !storyGenerating && (
+                <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5 text-emerald-950 text-sm font-semibold">
+                  {storyNotice}
+                </div>
+              )}
+
+              {storyError && !storyGenerating && (
+                <div className="rounded-2xl bg-rose-50 border border-rose-200 p-3.5 text-rose-900 text-sm font-semibold">
+                  {storyError}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Story Picker (Built-in + AI-Created Stories) */}
           <div className="flex flex-wrap gap-2.5">
-            {DECODABLE_STORIES.map((st, idx) => (
+            {allStories.map((st, idx) => (
               <button
                 key={st.id}
                 type="button"
@@ -711,13 +887,16 @@ export function ReadingMission({
                   playTapSound();
                   setStoryIndex(idx);
                 }}
-                className={`min-h-[48px] px-4 py-2.5 rounded-2xl font-display font-bold text-base border transition-colors ${
-                  idx === storyIndex % DECODABLE_STORIES.length
+                className={`min-h-[48px] px-4 py-2.5 rounded-2xl font-display font-bold text-base border transition-colors inline-flex items-center gap-2 ${
+                  idx === storyIndex % allStories.length
                     ? 'bg-blue-600 border-blue-700 text-white shadow-xs'
                     : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50'
                 }`}
               >
-                {st.title}
+                {st.isAiGenerated && (
+                  <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+                )}
+                <span>{st.title}</span>
               </button>
             ))}
           </div>
@@ -725,7 +904,7 @@ export function ReadingMission({
           {/* Illustrated Story Card */}
           <article className="rounded-3xl bg-white border border-slate-200/90 shadow-sm overflow-hidden">
             <div className="grid grid-cols-1 lg:grid-cols-12 items-stretch">
-              <div className="lg:col-span-5 bg-gradient-to-br from-sky-100 to-amber-50 min-h-[220px]">
+              <div className="lg:col-span-5 bg-gradient-to-br from-sky-100 to-amber-50 min-h-[240px]">
                 <img
                   src={story.imagePath}
                   alt={story.imageAlt}
@@ -781,15 +960,13 @@ export function ReadingMission({
 
           {/* 3 Interactive Story Chat Comprehension Cards */}
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="font-display text-2xl font-bold text-slate-900">
-                  Story Chat · 3 Thinking Questions
-                </h3>
-                <p className="text-slate-600 text-base">
-                  Answer 1 detail question, 1 why/how question, and 1 character feelings question!
-                </p>
-              </div>
+            <div>
+              <h3 className="font-display text-2xl font-bold text-slate-900">
+                Story Chat · 3 Thinking Questions
+              </h3>
+              <p className="text-slate-600 text-base">
+                Answer 1 detail question, 1 why/how question, and 1 character feelings question!
+              </p>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">

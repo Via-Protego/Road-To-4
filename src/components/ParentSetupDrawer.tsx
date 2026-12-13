@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import type { ChangeEvent } from 'react';
 import {
   X,
   Lock,
@@ -10,6 +11,9 @@ import {
   HelpCircle,
   RotateCcw,
   CheckCircle2,
+  Sparkles,
+  Camera,
+  Loader2,
 } from 'lucide-react';
 import {
   DEFAULT_MATH_VIDEO_URL,
@@ -20,6 +24,7 @@ import {
   parseWordToTiles,
 } from '../data/curriculum';
 import { AppState } from '../state/useAppStore';
+import { prepareWorksheetPhoto, scanWorksheetImage } from '../utils/aiClient';
 
 interface ParentSetupDrawerProps {
   open: boolean;
@@ -31,6 +36,7 @@ interface ParentSetupDrawerProps {
   onSaveMathVideoUrl: (url: string) => void;
   onSaveParentVoiceTip: (text: string, audioDataUrl?: string | null) => void;
   onSaveSessionSettings: (minutes: 10 | 15, pauseBeforeTap: boolean) => void;
+  onSaveAiSettings: (aiFeaturesEnabled: boolean, aiIllustrationsEnabled: boolean) => void;
   onSetSkillLevel: (skillId: string, level: RubricLevel) => void;
   onAdjustStreakDays: (days: number) => void;
   onResetAllProgress: () => void;
@@ -53,6 +59,7 @@ export function ParentSetupDrawer({
   onSaveMathVideoUrl,
   onSaveParentVoiceTip,
   onSaveSessionSettings,
+  onSaveAiSettings,
   onSetSkillLevel,
   onAdjustStreakDays,
   onResetAllProgress,
@@ -69,6 +76,11 @@ export function ParentSetupDrawer({
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
 
+  // Worksheet photo scanner state
+  const [scanningPhoto, setScanningPhoto] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   // Optional 30-60s voice recorder state
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
@@ -82,6 +94,7 @@ export function ParentSetupDrawer({
       setVideoDraft(state.mathVideoUrl);
       setVoiceTipDraft(state.parentVoiceTipText);
       setSavedNotice(null);
+      setScanError(null);
       setConfirmReset(false);
     } else {
       setUnlocked(false);
@@ -123,6 +136,32 @@ export function ParentSetupDrawer({
     if (parsed.length > 0) {
       onSaveSpellingWords(parsed);
       setSavedNotice('Weekly spelling words updated!');
+    }
+  };
+
+  const handlePhotoSelected = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setScanError(null);
+    setSavedNotice(null);
+    setScanningPhoto(true);
+    try {
+      const { imageBase64, mimeType } = await prepareWorksheetPhoto(file);
+      const res = await scanWorksheetImage(imageBase64, mimeType);
+      if (res.words.length === 0) {
+        setScanError('No spelling words were detected in that photo. Try a clearer, well-lit shot of the word list.');
+      } else {
+        setWordsDraft(res.words.join(', '));
+        setSavedNotice(
+          `Found ${res.words.length} spelling words! Review them below and tap "Save Weekly Words".`
+        );
+      }
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : 'Could not scan that photo right now.');
+    } finally {
+      setScanningPhoto(false);
     }
   };
 
@@ -224,7 +263,7 @@ export function ParentSetupDrawer({
                   {gate.prompt}
                 </h3>
                 <p className="text-sm text-slate-600">
-                  Solve this math fact to edit weekly spelling words, coaching videos, and rubric levels.
+                  Solve this math fact to edit weekly spelling words, scan homework photos, toggle AI tools, and adjust rubric levels.
                 </p>
               </div>
 
@@ -245,7 +284,6 @@ export function ParentSetupDrawer({
                   className="w-full min-h-[54px] rounded-2xl border-2 border-slate-300 px-4 text-center font-display text-2xl font-bold tabular-nums focus:border-blue-600 focus:outline-none"
                 />
 
-                {/* Touch-friendly keypad */}
                 <div className="grid grid-cols-3 gap-2">
                   {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'Clear', '0', 'Go'].map((key) => (
                     <button
@@ -316,9 +354,50 @@ export function ParentSetupDrawer({
                 </button>
               </div>
 
-              {/* 1. Weekly Spelling Words */}
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
+              {/* AI Safety & Master Toggle Controls */}
+              <div className="space-y-3 pt-1">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-5 h-5 text-amber-500" aria-hidden="true" />
+                  <h3 className="font-display text-lg font-bold text-slate-900">
+                    AI Learning Coach Controls
+                  </h3>
+                </div>
+                <label className="flex items-center justify-between gap-3 p-4 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer">
+                  <div>
+                    <p className="font-semibold text-sm text-slate-900">Enable AI Learning Features</p>
+                    <p className="text-xs text-slate-600">
+                      Turn on/off AI Math Coach, fresh puzzles, AI Sentence Coach, Story Maker, and Photo Scan (strict 1st-grade guardrails, zero PII).
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={state.aiFeaturesEnabled}
+                    onChange={(e) => onSaveAiSettings(e.target.checked, state.aiIllustrationsEnabled)}
+                    className="w-5 h-5 rounded border-slate-300 text-blue-600 shrink-0"
+                  />
+                </label>
+
+                {state.aiFeaturesEnabled && (
+                  <label className="flex items-center justify-between gap-3 p-4 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer">
+                    <div>
+                      <p className="font-semibold text-sm text-slate-900">Custom AI Story Illustrations</p>
+                      <p className="text-xs text-slate-600">
+                        Paint a brand-new 4:3 picture-book illustration for every AI-generated story (uses billing-enabled API key).
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={state.aiIllustrationsEnabled}
+                      onChange={(e) => onSaveAiSettings(state.aiFeaturesEnabled, e.target.checked)}
+                      className="w-5 h-5 rounded border-slate-300 text-blue-600 shrink-0"
+                    />
+                  </label>
+                )}
+              </div>
+
+              {/* 1. Weekly Spelling Words + Homework Photo Scanner */}
+              <div className="space-y-3 pt-4 border-t border-slate-200">
+                <div className="flex items-center justify-between gap-2">
                   <h3 className="font-display text-lg font-bold text-slate-900">
                     Weekly Spelling Words & Blends
                   </h3>
@@ -331,8 +410,43 @@ export function ParentSetupDrawer({
                   </button>
                 </div>
                 <p className="text-sm text-slate-600">
-                  Paste words separated by commas or spaces. Blends, digraphs, and silent-e tiles split automatically.
+                  Paste words below—or snap/upload a photo of a paper spelling sheet to pull words in automatically (student names & headers are ignored).
                 </p>
+
+                {state.aiFeaturesEnabled && (
+                  <div className="space-y-2">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      capture="environment"
+                      onChange={handlePhotoSelected}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={scanningPhoto}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-amber-400 text-slate-950 font-semibold text-sm hover:bg-amber-300 inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                    >
+                      {scanningPhoto ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Reading Spelling Sheet Photo...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Camera className="w-4 h-4" />
+                          <span>Scan Homework Photo to Word List</span>
+                        </>
+                      )}
+                    </button>
+                    {scanError && (
+                      <p className="text-xs font-semibold text-rose-600">{scanError}</p>
+                    )}
+                  </div>
+                )}
+
                 <textarea
                   rows={3}
                   value={wordsDraft}
@@ -402,7 +516,6 @@ export function ParentSetupDrawer({
                   />
                 </label>
 
-                {/* Optional 30–60s Parent Voice Clip Recorder */}
                 <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <div>
