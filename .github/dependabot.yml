@@ -1,0 +1,7 @@
+# Dependabot: weekly dependency and security update PRs.
+version: 2
+updates:
+  - package-ecosystem: "bun"
+    directory: "/"
+    schedule:
+      interval: "weekly"
