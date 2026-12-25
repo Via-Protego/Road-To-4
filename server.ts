@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
@@ -20,9 +20,50 @@ const __dirname = path.dirname(__filename);
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const ALLOWED_THEMES = new Set<StoryThemeKey>(['forest', 'space', 'puppy', 'ocean']);
 
+// Abuse guard for the Gemini-backed /api/ai/* routes: blocks cross-site
+// browser calls and caps requests per client IP (in-memory, per process).
+const AI_WINDOW_MS = 15 * 60 * 1000;
+const AI_MAX_PER_WINDOW = Number(process.env.AI_RATE_LIMIT) || 30;
+const aiHits = new Map<string, { count: number; resetAt: number }>();
+
+function guardAiRoute(req: Request, res: Response, next: NextFunction): void {
+  const origin = req.headers.origin;
+  const host = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0].trim() || req.headers.host;
+  if (origin) {
+    let originHost = '';
+    try {
+      originHost = new URL(origin).host;
+    } catch {
+      // treated as a mismatch below
+    }
+    if (!host || originHost !== host) {
+      res.status(403).json({ error: 'Cross-site requests are not allowed.' });
+      return;
+    }
+  }
+
+  const now = Date.now();
+  if (aiHits.size > 10_000) {
+    for (const [key, entry] of aiHits) if (entry.resetAt <= now) aiHits.delete(key);
+  }
+  const key = req.ip || 'unknown';
+  const entry = aiHits.get(key);
+  if (!entry || entry.resetAt <= now) {
+    aiHits.set(key, { count: 1, resetAt: now + AI_WINDOW_MS });
+  } else if (entry.count >= AI_MAX_PER_WINDOW) {
+    res.setHeader('Retry-After', String(Math.ceil((entry.resetAt - now) / 1000)));
+    res.status(429).json({ error: 'The AI coach needs a short break. Please try again in a few minutes.' });
+    return;
+  } else {
+    entry.count += 1;
+  }
+  next();
+}
+
 async function startServer() {
   const app = express();
   const port = Number(process.env.PORT) || 3000;
+  app.set('trust proxy', 1);
 
   // Bounded JSON payload cap (allows resized homework photos up to ~6 MB JSON)
   app.use(express.json({ limit: '6mb' }));
@@ -30,6 +71,8 @@ async function startServer() {
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
+
+  app.use('/api/ai', guardAiRoute);
 
   // 1. Gentle Math Strategy Hint Coach
   app.post('/api/ai/math-hint', async (req, res) => {
