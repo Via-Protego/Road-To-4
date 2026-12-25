@@ -2,12 +2,29 @@ import { BalancePuzzle, DecodableStory, MissingNumberProblem } from '../data/cur
 
 export type StoryThemeKey = 'forest' | 'space' | 'puppy' | 'ocean';
 
-async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, {
+function sendJson(url: string, body: unknown): Promise<Response> {
+  return fetch(url, {
     method: 'POST',
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
+}
+
+// The AI coach needs a grown-up session. On the first 401, ask a grown-up for
+// the family code once, trade it for a session cookie, then retry.
+async function signInGrownUp(): Promise<boolean> {
+  const code = window.prompt('Grown-up: enter the family code to turn on the AI coach.');
+  if (!code || !code.trim()) return false;
+  const res = await sendJson('/api/ai/session', { code: code.trim() });
+  return res.ok;
+}
+
+async function postJson<T>(url: string, body: unknown): Promise<T> {
+  let res = await sendJson(url, body);
+  if (res.status === 401 && (await signInGrownUp())) {
+    res = await sendJson(url, body);
+  }
   const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
   if (!res.ok) {
     throw new Error(data.error || 'Could not reach the AI coach right now. Please try again.');

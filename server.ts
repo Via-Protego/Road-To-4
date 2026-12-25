@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -26,6 +27,40 @@ const AI_WINDOW_MS = 15 * 60 * 1000;
 const AI_MAX_PER_WINDOW = Number(process.env.AI_RATE_LIMIT) || 30;
 const aiHits = new Map<string, { count: number; resetAt: number }>();
 
+// Grown-up session for /api/ai/*: a grown-up enters the family code
+// (AI_ACCESS_CODE) once; the server sets a signed, HttpOnly session cookie.
+// Without AI_ACCESS_CODE configured, the AI routes stay closed.
+const AI_ACCESS_CODE = (process.env.AI_ACCESS_CODE ?? '').trim();
+const AI_SESSION_COOKIE = 'r4_ai_session';
+const AI_SESSION_DAYS = 30;
+const AI_SESSION_KEY = crypto.createHash('sha256').update(`road-to-4-ai-session:${AI_ACCESS_CODE}`).digest();
+
+function sameSecret(a: string, b: string): boolean {
+  const ha = crypto.createHash('sha256').update(a).digest();
+  const hb = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function signAiSession(expiresAt: number): string {
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const body = `${expiresAt}.${nonce}`;
+  const sig = crypto.createHmac('sha256', AI_SESSION_KEY).update(body).digest('hex');
+  return `${body}.${sig}`;
+}
+
+function hasValidAiSession(req: Request): boolean {
+  const cookieHeader = req.headers.cookie ?? '';
+  const match = cookieHeader.split(';').map((c) => c.trim()).find((c) => c.startsWith(`${AI_SESSION_COOKIE}=`));
+  if (!match) return false;
+  const parts = decodeURIComponent(match.slice(AI_SESSION_COOKIE.length + 1)).split('.');
+  if (parts.length !== 3) return false;
+  const [expires, nonce, sig] = parts;
+  const expiresAt = Number(expires);
+  if (!Number.isFinite(expiresAt) || expiresAt < Date.now()) return false;
+  const expected = crypto.createHmac('sha256', AI_SESSION_KEY).update(`${expires}.${nonce}`).digest('hex');
+  return sameSecret(sig, expected);
+}
+
 function guardAiRoute(req: Request, res: Response, next: NextFunction): void {
   const origin = req.headers.origin;
   const host = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0].trim() || req.headers.host;
@@ -40,6 +75,11 @@ function guardAiRoute(req: Request, res: Response, next: NextFunction): void {
       res.status(403).json({ error: 'Cross-site requests are not allowed.' });
       return;
     }
+  }
+
+  if (AI_ACCESS_CODE.length < 6) {
+    res.status(503).json({ error: 'The AI coach is not set up yet. A grown-up needs to set AI_ACCESS_CODE.' });
+    return;
   }
 
   const now = Date.now();
@@ -57,6 +97,16 @@ function guardAiRoute(req: Request, res: Response, next: NextFunction): void {
   } else {
     entry.count += 1;
   }
+
+  // The sign-in route itself is rate limited above but needs no session.
+  if (req.path === '/session') {
+    next();
+    return;
+  }
+  if (!hasValidAiSession(req)) {
+    res.status(401).json({ error: 'A grown-up needs to enter the family code to use the AI coach.' });
+    return;
+  }
   next();
 }
 
@@ -73,6 +123,29 @@ async function startServer() {
   });
 
   app.use('/api/ai', guardAiRoute);
+
+  // Grown-up sign-in for the AI coach: exchanges the family code for a session cookie.
+  app.post('/api/ai/session', (req, res) => {
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    if (!code || code.length > 128 || !sameSecret(code, AI_ACCESS_CODE)) {
+      res.status(403).json({ error: 'That family code did not match.' });
+      return;
+    }
+    const maxAgeSec = AI_SESSION_DAYS * 86400;
+    const token = signAiSession(Date.now() + maxAgeSec * 1000);
+    const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+    res.setHeader(
+      'Set-Cookie',
+      [
+        `${AI_SESSION_COOKIE}=${encodeURIComponent(token)}`,
+        'Path=/api/ai',
+        'HttpOnly',
+        `Max-Age=${maxAgeSec}`,
+        isHttps ? 'Secure; SameSite=None; Partitioned' : 'SameSite=Lax',
+      ].join('; '),
+    );
+    res.json({ ok: true });
+  });
 
   // 1. Gentle Math Strategy Hint Coach
   app.post('/api/ai/math-hint', async (req, res) => {
