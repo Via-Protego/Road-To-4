@@ -366,7 +366,7 @@ export function ParentSetupDrawer({
                   <div>
                     <p className="font-semibold text-sm text-slate-900">Enable AI Learning Features</p>
                     <p className="text-xs text-slate-600">
-                      Turn on/off AI Math Coach, fresh puzzles, AI Sentence Coach, Story Maker, and Photo Scan (strict 1st-grade guardrails, zero PII).
+                      Turn on/off AI Math Coach, fresh puzzles, AI Sentence Coach, Story Maker, and Photo Scan (strict 1st-grade guardrails).
                     </p>
                   </div>
                   <input
@@ -376,6 +376,9 @@ export function ParentSetupDrawer({
                     className="w-5 h-5 rounded border-slate-300 text-blue-600 shrink-0"
                   />
                 </label>
+                <p className="text-xs text-slate-600">
+                  <strong>Privacy:</strong> when AI features are on, your child's sentences, math questions, spelling words and any worksheet photo you scan are sent to Google Gemini to get a response. A worksheet photo may show your child's name, so crop or cover it before scanning.
+                </p>
 
                 {state.aiFeaturesEnabled && (
                   <label className="flex items-center justify-between gap-3 p-4 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer">
@@ -522,6 +525,9 @@ export function ParentSetupDrawer({
                       <p className="text-sm font-bold text-slate-900">Parent Voice Clip (up to 60s)</p>
                       <p className="text-xs text-slate-600">
                         Record an encouraging 30–60s coaching reminder she can play on the Math screen.
+                      </p>
+                      <p className="text-xs text-slate-600 mt-1">
+                        The clip is saved only in this browser, without encryption, so anyone using this device can play it. Tap Remove to delete it.
                       </p>
                     </div>
                     {isRecording && (
