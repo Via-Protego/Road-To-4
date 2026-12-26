@@ -24,6 +24,14 @@ import {
   parseWordToTiles,
 } from '../data/curriculum';
 import { AppState } from '../state/useAppStore';
+import {
+  checkParentPin,
+  hasParentPin,
+  isValidPin,
+  makeGrownUpQuestion,
+  pinLockRemainingMs,
+  setParentPin,
+} from '../utils/parentPin';
 import { prepareWorksheetPhoto, scanWorksheetImage } from '../utils/aiClient';
 
 interface ParentSetupDrawerProps {
@@ -42,12 +50,7 @@ interface ParentSetupDrawerProps {
   onResetAllProgress: () => void;
 }
 
-const MATH_GATES = [
-  { prompt: '8 + 7 = ?', answer: '15' },
-  { prompt: '9 + 6 = ?', answer: '15' },
-  { prompt: '14 - 5 = ?', answer: '9' },
-  { prompt: '12 + 8 = ?', answer: '20' },
-];
+type GateMode = 'enter' | 'question' | 'create' | 'confirm';
 
 export function ParentSetupDrawer({
   open,
@@ -65,9 +68,11 @@ export function ParentSetupDrawer({
   onResetAllProgress,
 }: ParentSetupDrawerProps) {
   const [unlocked, setUnlocked] = useState(false);
-  const [gateIndex, setGateIndex] = useState(0);
+  const [gateMode, setGateMode] = useState<GateMode>(() => (hasParentPin() ? 'enter' : 'question'));
+  const [question, setQuestion] = useState(makeGrownUpQuestion);
+  const [newPin, setNewPin] = useState('');
   const [gateInput, setGateInput] = useState('');
-  const [gateError, setGateError] = useState(false);
+  const [gateError, setGateError] = useState<string | null>(null);
 
   // Editable form drafts
   const [wordsDraft, setWordsDraft] = useState(state.spellingWords.join(', '));
@@ -98,8 +103,11 @@ export function ParentSetupDrawer({
       setConfirmReset(false);
     } else {
       setUnlocked(false);
+      setGateMode(hasParentPin() ? 'enter' : 'question');
+      setQuestion(makeGrownUpQuestion());
+      setNewPin('');
       setGateInput('');
-      setGateError(false);
+      setGateError(null);
     }
   }, [open, state.spellingWords, state.mathVideoUrl, state.parentVoiceTipText]);
 
@@ -115,18 +123,85 @@ export function ParentSetupDrawer({
 
   if (!open) return null;
 
-  const gate = MATH_GATES[gateIndex % MATH_GATES.length];
+  const pinExists = hasParentPin();
 
-  const handleUnlockSubmit = () => {
-    if (gateInput.trim() === gate.answer) {
+  const handleUnlockSubmit = async () => {
+    const value = gateInput.trim();
+    setGateInput('');
+    setGateError(null);
+
+    if (gateMode === 'question') {
+      if (value === question.answer) {
+        setGateMode('create');
+      } else {
+        setQuestion(makeGrownUpQuestion());
+        setGateError('Not quite. Here is a new question.');
+      }
+      return;
+    }
+
+    if (gateMode === 'create') {
+      if (!isValidPin(value)) {
+        setGateError('Choose a PIN with 4 to 6 digits.');
+        return;
+      }
+      setNewPin(value);
+      setGateMode('confirm');
+      return;
+    }
+
+    if (gateMode === 'confirm') {
+      if (value !== newPin) {
+        setNewPin('');
+        setGateMode('create');
+        setGateError('Those PINs did not match. Please choose it again.');
+        return;
+      }
+      try {
+        await setParentPin(value);
+        setNewPin('');
+        setGateMode('enter');
+        setUnlocked(true);
+      } catch (err) {
+        setGateError(err instanceof Error ? err.message : 'Could not save the PIN.');
+      }
+      return;
+    }
+
+    const locked = pinLockRemainingMs();
+    if (locked > 0) {
+      setGateError(`Too many tries. Wait ${Math.ceil(locked / 1000)} seconds.`);
+      return;
+    }
+    const result = await checkParentPin(value);
+    if (result.ok) {
       setUnlocked(true);
-      setGateError(false);
-      setGateInput('');
+    } else if (result.lockedMs > 0) {
+      setGateError(`Too many tries. Wait ${Math.ceil(result.lockedMs / 1000)} seconds.`);
     } else {
-      setGateError(true);
-      setGateInput('');
+      setGateError(`That PIN did not match. ${result.triesLeft} ${result.triesLeft === 1 ? 'try' : 'tries'} left.`);
     }
   };
+
+  const gateTitle =
+    gateMode === 'question'
+      ? question.prompt
+      : gateMode === 'create'
+        ? 'Choose a grown-up PIN'
+        : gateMode === 'confirm'
+          ? 'Enter the PIN again'
+          : 'Enter your grown-up PIN';
+
+  const gateHelp =
+    gateMode === 'question'
+      ? pinExists
+        ? 'Solve this grown-up math problem to choose a new PIN.'
+        : 'Solve this grown-up math problem, then choose a 4 to 6 digit PIN that only grown-ups know.'
+      : gateMode === 'create'
+        ? 'Pick 4 to 6 digits that your child does not know. It is saved only on this device.'
+        : gateMode === 'confirm'
+          ? 'Type the same PIN once more to make sure it is right.'
+          : 'Enter the PIN to edit weekly spelling words, scan homework photos, toggle AI tools, and adjust rubric levels.';
 
   const handleSaveWords = () => {
     const parsed = wordsDraft
@@ -239,7 +314,7 @@ export function ParentSetupDrawer({
                 Parent Setup Drawer
               </h2>
               <p className="text-xs text-slate-600">
-                {unlocked ? 'Unlocked · Changes save automatically on this device' : 'Grown-up math gate'}
+                {unlocked ? 'Unlocked · Changes save automatically on this device' : 'Grown-up PIN lock'}
               </p>
             </div>
           </div>
@@ -260,27 +335,26 @@ export function ParentSetupDrawer({
               <div className="space-y-2">
                 <p className="text-sm font-semibold text-blue-700">Quick Grown-Up Check</p>
                 <h3 className="font-display text-3xl font-extrabold text-slate-900 tabular-nums">
-                  {gate.prompt}
+                  {gateTitle}
                 </h3>
-                <p className="text-sm text-slate-600">
-                  Solve this math fact to edit weekly spelling words, scan homework photos, toggle AI tools, and adjust rubric levels.
-                </p>
+                <p className="text-sm text-slate-600">{gateHelp}</p>
               </div>
 
               <div className="space-y-3">
                 <input
-                  type="text"
+                  type={gateMode === 'question' ? 'text' : 'password'}
                   inputMode="numeric"
+                  autoComplete="off"
                   value={gateInput}
                   onChange={(e) => {
-                    setGateInput(e.target.value.replace(/[^0-9]/g, ''));
-                    setGateError(false);
+                    setGateInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 6));
+                    setGateError(null);
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleUnlockSubmit();
+                    if (e.key === 'Enter') void handleUnlockSubmit();
                   }}
-                  placeholder="Enter answer"
-                  aria-label="Math gate answer"
+                  placeholder={gateMode === 'question' ? 'Enter answer' : 'PIN'}
+                  aria-label={gateMode === 'question' ? 'Grown-up math answer' : 'Grown-up PIN'}
                   className="w-full min-h-[54px] rounded-2xl border-2 border-slate-300 px-4 text-center font-display text-2xl font-bold tabular-nums focus:border-blue-600 focus:outline-none"
                 />
 
@@ -291,8 +365,8 @@ export function ParentSetupDrawer({
                       type="button"
                       onClick={() => {
                         if (key === 'Clear') setGateInput('');
-                        else if (key === 'Go') handleUnlockSubmit();
-                        else setGateInput((prev) => (prev.length < 3 ? prev + key : prev));
+                        else if (key === 'Go') void handleUnlockSubmit();
+                        else setGateInput((prev) => (prev.length < 6 ? prev + key : prev));
                       }}
                       className={`min-h-[50px] rounded-2xl font-display font-bold text-lg transition-colors ${
                         key === 'Go'
@@ -307,23 +381,35 @@ export function ParentSetupDrawer({
                   ))}
                 </div>
 
-                {gateError && (
-                  <p className="text-sm font-semibold text-rose-600">
-                    Not quite—try solving {gate.prompt} again!
-                  </p>
-                )}
+                {gateError && <p className="text-sm font-semibold text-rose-600">{gateError}</p>}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setGateIndex((i) => i + 1);
-                    setGateInput('');
-                    setGateError(false);
-                  }}
-                  className="text-xs font-semibold text-slate-500 hover:text-slate-800 underline pt-1"
-                >
-                  Try a different math question
-                </button>
+                {gateMode === 'enter' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuestion(makeGrownUpQuestion());
+                      setGateMode('question');
+                      setGateInput('');
+                      setGateError(null);
+                    }}
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-800 underline pt-1"
+                  >
+                    Forgot the PIN?
+                  </button>
+                )}
+                {gateMode === 'question' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuestion(makeGrownUpQuestion());
+                      setGateInput('');
+                      setGateError(null);
+                    }}
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-800 underline pt-1"
+                  >
+                    Try a different question
+                  </button>
+                )}
               </div>
             </div>
           ) : (

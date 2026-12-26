@@ -12,7 +12,7 @@ import {
   generateMathHint,
   generateSentenceFeedback,
   scanWorksheetPhoto,
-  StoryThemeKey,
+  type StoryThemeKey,
 } from './src/server/geminiService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -34,6 +34,39 @@ const AI_ACCESS_CODE = (process.env.AI_ACCESS_CODE ?? '').trim();
 const AI_SESSION_COOKIE = 'r4_ai_session';
 const AI_SESSION_DAYS = 30;
 const AI_SESSION_KEY = crypto.createHash('sha256').update(`road-to-4-ai-session:${AI_ACCESS_CODE}`).digest();
+
+// Wrong family-code lockout. Per client: 5 wrong codes locks that client out
+// for 15 minutes. Overall: 20 wrong codes in an hour from anyone closes the
+// sign-in for the rest of that hour, which still holds if a client fakes its
+// address. Grown-ups who already signed in keep working during a lockout.
+const CODE_FAILS_PER_CLIENT = 5;
+const CODE_CLIENT_LOCK_MS = 15 * 60 * 1000;
+const CODE_FAILS_OVERALL = 20;
+const CODE_OVERALL_WINDOW_MS = 60 * 60 * 1000;
+const codeFails = new Map<string, { count: number; lockedUntil: number }>();
+let overallFails = { count: 0, windowEndsAt: 0 };
+
+function codeLockRemainingMs(clientKey: string, now: number): number {
+  const client = codeFails.get(clientKey);
+  const clientLeft = client && client.lockedUntil > now ? client.lockedUntil - now : 0;
+  const overallLeft =
+    overallFails.windowEndsAt > now && overallFails.count >= CODE_FAILS_OVERALL ? overallFails.windowEndsAt - now : 0;
+  return Math.max(clientLeft, overallLeft);
+}
+
+function recordCodeFailure(clientKey: string, now: number): void {
+  if (overallFails.windowEndsAt <= now) overallFails = { count: 0, windowEndsAt: now + CODE_OVERALL_WINDOW_MS };
+  overallFails.count += 1;
+
+  if (codeFails.size > 10_000) {
+    for (const [key, entry] of codeFails) if (entry.lockedUntil <= now) codeFails.delete(key);
+  }
+  const entry = codeFails.get(clientKey) ?? { count: 0, lockedUntil: 0 };
+  if (entry.lockedUntil <= now && entry.count >= CODE_FAILS_PER_CLIENT) entry.count = 0;
+  entry.count += 1;
+  if (entry.count >= CODE_FAILS_PER_CLIENT) entry.lockedUntil = now + CODE_CLIENT_LOCK_MS;
+  codeFails.set(clientKey, entry);
+}
 
 function sameSecret(a: string, b: string): boolean {
   const ha = crypto.createHash('sha256').update(a).digest();
@@ -126,11 +159,21 @@ async function startServer() {
 
   // Grown-up sign-in for the AI coach: exchanges the family code for a session cookie.
   app.post('/api/ai/session', (req, res) => {
+    const now = Date.now();
+    const clientKey = req.ip || 'unknown';
+    const lockedMs = codeLockRemainingMs(clientKey, now);
+    if (lockedMs > 0) {
+      res.setHeader('Retry-After', String(Math.ceil(lockedMs / 1000)));
+      res.status(429).json({ error: 'Too many wrong family codes. Please wait a while and try again.' });
+      return;
+    }
     const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
     if (!code || code.length > 128 || !sameSecret(code, AI_ACCESS_CODE)) {
+      recordCodeFailure(clientKey, now);
       res.status(403).json({ error: 'That family code did not match.' });
       return;
     }
+    codeFails.delete(clientKey);
     const maxAgeSec = AI_SESSION_DAYS * 86400;
     const token = signAiSession(Date.now() + maxAgeSec * 1000);
     const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';

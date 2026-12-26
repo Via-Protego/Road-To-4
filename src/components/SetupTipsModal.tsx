@@ -217,7 +217,7 @@ export function SetupTipsModal({
                 {
                   id: 'pin-drawer',
                   title: 'Open the PIN-Gated Parent Setup Drawer',
-                  body: 'Solve the quick math gate (like 8 + 7 = 15) so settings stay safely kid-proof.',
+                  body: 'The first time, solve a grown-up math problem and choose a 4 to 6 digit PIN. After that, the PIN keeps settings kid-proof.',
                 },
                 {
                   id: 'spelling-list',
